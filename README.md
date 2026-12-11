@@ -96,6 +96,63 @@ end
 
 More usage examples can be found [here](https://github.com/YusukeIwaki/puppeteer-ruby-example)
 
+### Connect to an externally managed Chrome
+
+Use `Puppeteer.connect` rather than `Puppeteer.launch` if Chrome is already
+running on another machine and you have permission to control it. Pass the
+complete browser-level WebSocket URL to `browser_ws_endpoint`, not
+`browser_url` (which performs HTTP endpoint discovery).
+
+For example, a saved [Cloudbrowser virtual browser](https://cloudbrowser.tv/virtual-browser)
+can be started in its console and provides a CDP connection URL. The example
+below also works with other compatible Chrome endpoints that allow creating a
+browser context. Supply the endpoint in the `CHROME_WS_ENDPOINT` environment
+variable from your private configuration; the URL may itself be a credential.
+Keep its value out of shared scripts, logs and screenshots.
+
+This self-contained review fixture needs no external web server or real data.
+It creates a separate context so it does not use the existing tabs or stored
+site state, checks a text receipt and captures a screenshot on the machine
+running Ruby.
+
+```ruby
+require 'puppeteer-ruby'
+
+endpoint = ENV.fetch('CHROME_WS_ENDPOINT')
+Puppeteer.connect(browser_ws_endpoint: endpoint) do |browser|
+  context = browser.create_browser_context
+  begin
+    page = context.new_page
+    page.set_content(<<~HTML)
+      <title>Review copy</title>
+      <main>
+        <h1>Review copy</h1>
+        <p id="receipt">Sample invoice: READY</p>
+      </main>
+    HTML
+
+    receipt = page.eval_on_selector('#receipt', 'element => element.textContent')
+    raise 'Unexpected receipt' unless receipt == 'Sample invoice: READY'
+
+    page.screenshot(path: 'review-copy.png')
+    puts receipt
+  ensure
+    context.close
+  end
+end
+```
+
+The `Puppeteer.connect` block disconnects on completion (including exceptions);
+it does not close the externally managed browser. Closing the context in
+`ensure` removes the pages created for this run. Do not call `browser.close`
+just to release a client connection. Without a block, call
+`browser.disconnect` yourself. The browser owner or provider controls the
+remaining browser lifetime.
+
+For a real test application, the URL must be reachable from the Chrome host,
+not just from the Ruby process. Do not expose a private development server to
+the public internet to make a test work.
+
 ## :whale: Running in Docker
 
 Following packages are required.

@@ -146,6 +146,15 @@ class Puppeteer::Puppeteer
     end
   end
 
+  # Connect to a running Chrome/Chromium browser. Use browser_ws_endpoint
+  # for a supplied browser-level WebSocket URL, or browser_url for HTTP
+  # discovery. An authenticated endpoint can be a credential.
+  #
+  # With a block, disconnects when the block completes, even on an exception.
+  # This does not close the external browser or dispose of contexts created
+  # by the caller. Close only contexts or pages that the caller owns.
+  # Without a block, the caller is responsible for disconnecting.
+  #
   # @rbs browser_ws_endpoint: String? -- Browser WebSocket endpoint
   # @rbs browser_url: String? -- Browser HTTP URL for WebSocket discovery
   # @rbs transport: Puppeteer::WebSocketTransport? -- Pre-connected transport
