@@ -1,5 +1,5 @@
 # API coverages
-- Puppeteer version: v25.11.0
+- Puppeteer version: v26.1.0
 - puppeteer-ruby version: 0.53.0
 
 ## Puppeteer
@@ -41,6 +41,7 @@
 * pages
 * process
 * ~~removeScreen~~
+* restrictNetwork => `#restrict_network`
 * ~~screens~~
 * ~~setCookie~~
 * setPermission => `#set_permission`
@@ -51,6 +52,7 @@
 * uninstallPWA => `#uninstall_pwa`
 * userAgent => `#user_agent`
 * version
+* visualizeInput => `#visualize_input`
 * waitForTarget => `#wait_for_target`
 * wsEndpoint => `#ws_endpoint`
 
@@ -105,10 +107,13 @@
 ## ConsoleMessage
 
 * args
+* frame
 * location
+* page
 * stackTrace => `#stack_trace`
 * text
 * ~~type~~
+* worker
 
 ## Coverage
 
@@ -250,7 +255,9 @@
 
 * abort
 * abortErrorReason => `#abort_error_reason`
+* ~~asFetchRequest~~
 * client
+* content
 * continue
 * continueRequestOverrides => `#continue_request_overrides`
 * enqueueInterceptAction => `#enqueue_intercept_action`
@@ -265,6 +272,7 @@
 * isInterceptResolutionHandled => `#intercept_resolution_handled?`
 * isNavigationRequest => `#navigation_request?`
 * method
+* page
 * postData => `#post_data`
 * redirectChain => `#redirect_chain`
 * resourceType => `#resource_type`
@@ -272,11 +280,14 @@
 * response
 * responseForRequest => `#response_for_request`
 * url
+* worker
 
 ## HTTPResponse
 
+* ~~asFetchResponse~~
 * buffer
 * ~~content~~
+* encodedDataLength => `#encoded_data_length`
 * frame
 * ~~fromCache~~
 * ~~fromServiceWorker~~
@@ -288,6 +299,7 @@
 * securityDetails => `#security_details`
 * status
 * statusText => `#status_text`
+* stream
 * text
 * timing
 * url
@@ -437,6 +449,7 @@
 * setRequestInterception => `#request_interception=`
 * setUserAgent => `#user_agent=`
 * setViewport => `#viewport=`
+* tabInfo => `#tab_info`
 * tap
 * target
 * title
@@ -446,6 +459,7 @@
 * type => `#type_text`
 * url
 * viewport
+* visualizeInput => `#visualize_input`
 * ~~waitForDevicePrompt~~
 * waitForFileChooser => `#wait_for_file_chooser`
 * waitForFrame => `#wait_for_frame`
@@ -473,6 +487,14 @@
 * ~~origin~~
 * ~~waitForFunction~~
 
+## RemoteException
+
+* handle
+* location
+* name
+* stackTrace => `#stack_trace`
+* text
+
 ## ScreenRecorder
 
 * ~~[asyncDisposeSymbol]~~
@@ -498,10 +520,14 @@
 * asPage => `#as_page`
 * browser
 * browserContext => `#browser_context`
+* close
 * createCDPSession => `#create_cdp_session`
+* isUnloaded => `#unloaded?`
 * logger
 * opener
 * page
+* parent
+* subtype
 * type
 * url
 * worker
@@ -541,6 +567,7 @@
 * inputSchema => `#input_schema`
 * location
 * name
+* outputSchema => `#output_schema`
 
 ## WebMCPToolCall
 

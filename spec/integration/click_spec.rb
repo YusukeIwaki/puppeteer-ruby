@@ -295,6 +295,358 @@ RSpec.describe Puppeteer::Page do
     end
   end
 
+  it 'should scroll the element into view when a sticky element covers it' do
+    with_test_state do |page:, **|
+      page.viewport = Puppeteer::Viewport.new(width: 800, height: 400)
+      page.set_content(<<~'HTML')
+        <style>
+          body {
+            margin: 0;
+            height: 3000px;
+          }
+          #sticky {
+            position: sticky;
+            top: 0;
+            height: 100px;
+          }
+          #spacer {
+            height: 430px;
+          }
+          #target {
+            display: block;
+            margin-left: 50px;
+            width: 120px;
+            height: 40px;
+          }
+        </style>
+        <div id="sticky">sticky header</div>
+        <div id="spacer"></div>
+        <button id="target">target</button>
+        <script>
+          window.clicked = [];
+          document.addEventListener(
+            'click',
+            event => {
+              window.clicked.push(event.target.id);
+            },
+            true,
+          );
+        </script>
+      HTML
+      page.evaluate('() => window.scrollTo(0, 500)')
+      expect(page.evaluate("() => document.querySelector('#target').getBoundingClientRect().top")).to eq(30)
+      page.click('#target')
+      expect(page.evaluate('() => globalThis.clicked')).to eq(['target'])
+    end
+  end
+
+  it 'should not scroll when the element is not covered' do
+    with_test_state do |page:, **|
+      page.viewport = Puppeteer::Viewport.new(width: 800, height: 400)
+      page.set_content(<<~'HTML')
+        <style>
+          body {
+            margin: 0;
+            height: 3000px;
+          }
+          #target {
+            position: absolute;
+            top: 300px;
+            left: 50px;
+            width: 120px;
+            height: 40px;
+          }
+        </style>
+        <button id="target">target</button>
+      HTML
+      page.click('#target')
+      expect(page.evaluate('() => window.scrollY')).to eq(0)
+    end
+  end
+
+  it 'should throw when the element is still covered after scrolling' do
+    with_test_state do |page:, **|
+      page.viewport = Puppeteer::Viewport.new(width: 800, height: 400)
+      page.set_content(<<~'HTML')
+        <style>
+          body {
+            margin: 0;
+          }
+          #overlay {
+            position: fixed;
+            inset: 0;
+          }
+          #target {
+            position: absolute;
+            top: 200px;
+            left: 50px;
+            width: 120px;
+            height: 40px;
+          }
+        </style>
+        <button id="target">target</button>
+        <div id="overlay"></div>
+        <script>
+          window.clicked = [];
+          document.addEventListener(
+            'click',
+            event => {
+              window.clicked.push(event.target.id);
+            },
+            true,
+          );
+        </script>
+      HTML
+      expect { page.click('#target') }.to raise_error(Puppeteer::Error, 'Node is covered by <div#overlay> at the click point')
+      expect(page.evaluate('() => globalThis.clicked')).to eq([])
+    end
+  end
+
+  it 'should click a checkbox that is covered by an element in its label' do
+    with_test_state do |page:, **|
+      page.set_content(<<~'HTML')
+        <style>
+          label {
+            position: relative;
+            display: inline-block;
+            width: 60px;
+            height: 30px;
+          }
+          input {
+            position: absolute;
+            inset: 0;
+            opacity: 0;
+            margin: 0;
+          }
+          span {
+            position: absolute;
+            inset: 0;
+          }
+        </style>
+        <label
+          ><input
+            id="checkbox"
+            type="checkbox" /><span></span
+        ></label>
+      HTML
+      page.click('#checkbox')
+      expect(page.eval_on_selector('#checkbox', 'element => element.checked')).to eq(true)
+    end
+  end
+
+  it 'should check the click point given by the offset' do
+    with_test_state do |page:, **|
+      page.viewport = Puppeteer::Viewport.new(width: 800, height: 400)
+      page.set_content(<<~'HTML')
+        <style>
+          body {
+            margin: 0;
+            height: 3000px;
+          }
+          #target {
+            position: absolute;
+            top: 200px;
+            left: 50px;
+            width: 200px;
+            height: 40px;
+          }
+          #overlay {
+            position: absolute;
+            top: 200px;
+            left: 140px;
+            width: 120px;
+            height: 40px;
+          }
+        </style>
+        <button id="target">target</button>
+        <div id="overlay"></div>
+        <script>
+          window.clicked = [];
+          document.addEventListener(
+            'click',
+            event => {
+              window.clicked.push(event.target.id);
+            },
+            true,
+          );
+        </script>
+      HTML
+      handle = page.query_selector('#target')
+      handle.click(offset: { x: 10, y: 10 })
+      expect(page.evaluate('() => globalThis.clicked')).to eq(['target'])
+      expect { handle.click }.to raise_error(Puppeteer::Error, 'Node is covered by <div#overlay> at the click point')
+      handle.dispose
+    end
+  end
+
+  it 'should click an element that has slotted content in a shadow root' do
+    with_test_state do |page:, **|
+      page.set_content(<<~'HTML')
+        <div id="host"><span id="slotted">slotted</span></div>
+        <script>
+          const shadowRoot = document.querySelector('#host').attachShadow({
+            mode: 'open',
+          });
+          shadowRoot.innerHTML = '<button id="inner"><slot></slot></button>';
+          window.clicked = [];
+          shadowRoot.querySelector('#inner').addEventListener('click', () => {
+            window.clicked.push('inner');
+          });
+        </script>
+      HTML
+      handle = page.evaluate_handle(<<~'JS')
+        () => {
+          return document
+            .querySelector('#host')
+            .shadowRoot.querySelector('#inner');
+        }
+      JS
+      handle.as_element.click
+      expect(page.evaluate('() => globalThis.clicked')).to eq(['inner'])
+      handle.dispose
+    end
+  end
+
+  it 'should click a label that is covered by its control' do
+    with_test_state do |page:, **|
+      page.set_content(<<~'HTML')
+        <style>
+          label {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 100px;
+            height: 30px;
+          }
+          input {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 100px;
+            height: 30px;
+            margin: 0;
+            opacity: 0;
+          }
+        </style>
+        <label for="checkbox">label</label>
+        <input
+          id="checkbox"
+          type="checkbox"
+        />
+      HTML
+      page.click('label')
+      expect(page.eval_on_selector('#checkbox', 'element => element.checked')).to eq(true)
+    end
+  end
+
+  it 'should click an element in an iframe that is clipped by the parent' do
+    with_test_state do |page:, **|
+      page.viewport = Puppeteer::Viewport.new(width: 400, height: 300)
+      page.set_content(<<~'HTML')
+        <style>
+          body {
+            margin: 0;
+          }
+          iframe {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 700px;
+            height: 200px;
+            border: 0;
+          }
+        </style>
+        <iframe
+          srcdoc='<style>body{margin:0}button{position:absolute;left:300px;top:50px;width:350px;height:40px}</style><button id="target" onclick="window.clicked=true">target</button>'
+        ></iframe>
+      HTML
+      frame = page.frames[1]
+      frame.wait_for_selector('#target')
+      frame.click('#target')
+      expect(frame.evaluate('() => globalThis.clicked')).to eq(true)
+    end
+  end
+
+  it 'should click an element that has slotted content in a closed shadow root' do
+    with_test_state do |page:, **|
+      page.set_content(<<~'HTML')
+        <div id="host"><span id="slotted">slotted</span></div>
+      HTML
+      handle = page.evaluate_handle(<<~'JS')
+        () => {
+          const host = document.querySelector('#host');
+          const shadowRoot = host.attachShadow({mode: 'closed'});
+          shadowRoot.innerHTML = '<button id="inner"><slot></slot></button>';
+          const button = shadowRoot.querySelector('#inner');
+          globalThis.clicked = [];
+          button.addEventListener('click', () => {
+            globalThis.clicked.push('inner');
+          });
+          return button;
+        }
+      JS
+      handle.as_element.click
+      expect(page.evaluate('() => globalThis.clicked')).to eq(['inner'])
+      handle.dispose
+    end
+  end
+
+  it 'should click an element in a label that is covered by the control' do
+    with_test_state do |page:, **|
+      page.set_content(<<~'HTML')
+        <style>
+          label {
+            position: relative;
+            display: block;
+            width: 100px;
+            height: 30px;
+          }
+          input {
+            position: absolute;
+            inset: 0;
+            margin: 0;
+            opacity: 0;
+            z-index: 1;
+          }
+          #checkmark {
+            position: absolute;
+            inset: 0;
+          }
+        </style>
+        <label>
+          <input
+            id="checkbox"
+            type="checkbox"
+          />
+          <span id="checkmark"></span>
+        </label>
+      HTML
+      page.click('#checkmark')
+      expect(page.eval_on_selector('#checkbox', 'element => element.checked')).to eq(true)
+    end
+  end
+
+  it 'should click a covered element when the covered check is turned off' do
+    with_test_state do |page:, **|
+      page.set_content(<<~'HTML')
+        <style>
+          #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+          }
+        </style>
+        <button id="target">target</button>
+        <div id="overlay"></div>
+      HTML
+      button = page.query_selector('#target')
+      button.click(check_coverage: false)
+      button.dispose
+    end
+  end
+
   it 'should double click the button' do
     with_test_state do |page:, server:, **|
       page.goto("#{server.prefix}/input/button.html")

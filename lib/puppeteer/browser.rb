@@ -119,7 +119,12 @@ class Puppeteer::Browser
     @has_network_restrictions =
       [block_list, allow_list].any? { |list| list && !list.empty? }
     @connection.reject_emulate_network_conditions_calls = @has_network_restrictions
+    @screenshot_task_queue = Puppeteer::Page::ScreenshotTaskQueue.new
+    @visualize_clicks = false
     @extensions = {}
+    @extensions_generation = 0
+    @extension_requests = {}
+    @prefetched_ids = Set.new
     @version_promise = nil
   end
 
@@ -141,7 +146,14 @@ class Puppeteer::Browser
     ['page', 'background_page', 'webview'].include?(target_info.type)
   end
 
-  attr_reader :is_page_target_callback, :logger
+  # @rbs clicks: bool? -- Show click indicators, nil resets the setting
+  # @rbs return: void -- Update open pages and the default for new pages
+  def visualize_input(clicks: nil)
+    @visualize_clicks = !!clicks
+    pages.each { |page| page.visualize_input(clicks: clicks) }
+  end
+
+  attr_reader :visualize_clicks, :is_page_target_callback, :logger, :screenshot_task_queue
 
   # @rbs event_name: (String | Symbol) -- Browser event name
   # @rbs &block: ^(untyped) -> void -- Event handler
@@ -507,21 +519,29 @@ class Puppeteer::Browser
 
   # @rbs path: String -- Extension path
   # @rbs enabled_in_incognito: bool -- Enable in Incognito and OTR profiles
-  # @rbs return: String -- Installed extension id
+  # @rbs return: Puppeteer::Extension -- Installed extension
   def install_extension(path, enabled_in_incognito: false)
+    existing_ids = @target_manager.discovered_target_ids
     result = @connection.send_message('Extensions.loadUnpacked', {
       path: path,
       enableInIncognito: enabled_in_incognito,
     })
     extension_id = result['id']
+    @extensions_generation += 1
     @extensions.delete(extension_id)
-    extension_id
+    @target_manager.remove_extension_service_workers(extension_id, existing_ids)
+    extensions.fetch(extension_id) do
+      raise Puppeteer::Error.new("Extension #{extension_id} not found after installation")
+    end
   end
 
-  # @rbs extension_id: String -- Extension id
+  # @rbs extension_id: String | Puppeteer::Extension -- Extension or ID to remove
   # @rbs return: void -- No return value
   def uninstall_extension(extension_id)
+    extension_id = extension_id.id if extension_id.is_a?(Puppeteer::Extension)
     @connection.send_message('Extensions.uninstall', id: extension_id)
+    @extensions_generation += 1
+    @prefetched_ids.delete(extension_id)
     @target_manager.remove_extension_service_workers(extension_id)
     @extensions.delete(extension_id)
   end
@@ -600,7 +620,43 @@ class Puppeteer::Browser
 
   # @rbs return: Hash[String, Puppeteer::Extension] -- Installed extensions
   def extensions
+    generation = @extensions_generation
+    pending = @extension_requests[generation]
+    return pending.wait.dup if pending
+
+    promise = @extension_requests[generation] = Async::Promise.new
+    begin
+      result = fetch_extensions(generation)
+      promise.resolve(result)
+      result.dup
+    rescue => error
+      promise.reject(error)
+      raise
+    ensure
+      @extension_requests.delete(generation)
+    end
+  end
+
+  # @rbs id: String -- Extension ID
+  # @rbs return: Puppeteer::Extension? -- Cached extension for a realm
+  def cached_extension(id)
+    @extensions[id]
+  end
+
+  # @rbs id: String -- Extension ID
+  # @rbs return: void -- Refresh once per unknown extension
+  def prefetch_extension(id)
+    return if @extensions.key?(id) || !@prefetched_ids.add?(id)
+    Async do
+      extensions
+    rescue => error
+      @logger&.call(Puppeteer::DebugPrefixes::ERROR)&.call(error)
+    end
+  end
+
+  private def fetch_extensions(generation)
     response = @connection.send_message('Extensions.getExtensions')
+    return extensions if generation != @extensions_generation
     extension_map = {}
     response.fetch('extensions', []).each do |payload|
       extension_id = payload['id']
@@ -627,6 +683,18 @@ class Puppeteer::Browser
     @issues_enabled
   end
 
+  # @rbs block_list: Array[String]? -- URL patterns to block
+  # @rbs allow_list: Array[String]? -- URL patterns to allow
+  # @rbs return: void -- Replace restrictions on all active and future sessions
+  def restrict_network(block_list: nil, allow_list: nil)
+    Puppeteer::Launcher::BrowserOptions.new(block_list: block_list, allow_list: allow_list)
+    @target_manager.restrict_network(block_list, allow_list)
+    @block_list = block_list&.dup
+    @allow_list = allow_list&.dup
+    @has_network_restrictions = @target_manager.restricted?
+    @connection.reject_emulate_network_conditions_calls = @has_network_restrictions
+  end
+
   # @rbs return: Array[String]? -- URL block list patterns
   def block_list
     @block_list
@@ -646,6 +714,7 @@ class Puppeteer::Browser
   # @rbs return: void -- No return value
   def close
     @close_callback.call
+  ensure
     disconnect
   end
 

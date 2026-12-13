@@ -1,4 +1,5 @@
 require 'spec_helper'
+require 'zlib'
 
 RSpec.describe 'network' do
   include Utils::AttachFrame
@@ -78,6 +79,46 @@ RSpec.describe 'network' do
         page.evaluate("() => fetch('/digits/1.png')")
         expect(requests.length).to eq(1)
         expect(requests[0].frame).to eq(page.main_frame)
+      end
+    end
+  end
+
+  describe 'Request.page' do
+    it 'should work for main frame navigation request' do
+      with_test_state do |page:, server:, **|
+        pending = page.async_wait_for_request(url: server.empty_page)
+        page.goto(server.empty_page)
+        expect(pending.wait.page).to eq(page)
+      end
+    end
+
+    it 'should work for subframe navigation request' do
+      with_test_state do |page:, server:, **|
+        page.goto(server.empty_page)
+        pending = page.async_wait_for_request(url: server.empty_page)
+        frame = attach_frame(page, 'frame1', server.empty_page)
+        request = pending.wait
+        expect(request.frame).to eq(frame)
+        expect(request.page).to eq(page)
+      end
+    end
+
+    it 'should work for fetch requests' do
+      with_test_state do |page:, server:, **|
+        page.goto(server.empty_page)
+        pending = page.async_wait_for_request(url: "#{server.prefix}/digits/1.png")
+        page.evaluate("() => fetch('/digits/1.png')")
+        expect(pending.wait.page).to eq(page)
+      end
+    end
+  end
+
+  describe 'Request.worker' do
+    it 'should return null for page navigation requests' do
+      with_test_state do |page:, server:, **|
+        pending = page.async_wait_for_request(url: server.empty_page)
+        page.goto(server.empty_page)
+        expect(pending.wait.worker).to be_nil
       end
     end
   end
@@ -312,6 +353,33 @@ RSpec.describe 'network' do
     end
   end
 
+  describe 'Request.content' do
+    it 'should work with binary post data' do
+      with_test_state do |page:, server:, **|
+        page.goto(server.empty_page)
+        server.set_route('/post') { |_request, writer| writer.finish }
+        pending = async_promise do
+          wait_for_event(page, 'request', predicate: ->(request) { !favicon_request?(request) })
+        end
+        page.evaluate(<<~JS)
+          () => fetch('./post', {method: 'POST', body: new Uint8Array([0, 255, 128, 10, 200, 1])})
+        JS
+        request = pending.wait
+        expect(request).to be_truthy
+        expect(request.has_post_data?).to eq(true)
+        expect(request.content).to eq([0, 255, 128, 10, 200, 1].pack('C*'))
+      end
+    end
+
+    it 'should be |undefined| when there is no post data' do
+      with_test_state do |page:, server:, **|
+        response = page.goto(server.empty_page)
+        expect(response.request).not_to have_post_data
+        expect(response.request.content).to be_nil
+      end
+    end
+  end
+
   describe 'Response.text' do
     it 'should work' do
       with_test_state do |page:, server:, **|
@@ -452,6 +520,15 @@ RSpec.describe 'network' do
     end
   end
 
+  describe 'Response.stream' do
+    it 'should return the whole body if loading has finished' do
+      with_test_state do |page:, server:, **|
+        response = page.goto("#{server.prefix}/simple.json")
+        expect(response.stream.to_a.join).to eq(response.text)
+      end
+    end
+  end
+
   describe 'Response.statusText' do
     it 'should work' do
       with_test_state do |page:, server:, **|
@@ -490,6 +567,56 @@ RSpec.describe 'network' do
         page.goto(server.empty_page)
         expect(responses.length).to eq(1)
         expect(responses[0].timing['receiveHeadersEnd']).to be > 0
+      end
+    end
+  end
+
+  describe 'Response.encodedDataLength' do
+    it 'should return the encoded transfer size' do
+      with_test_state do |page:, server:, **|
+        raw = Array.new(1000) { |i| "line-number-#{i}-some-repeated-text" }.join("\n")
+        compressed = Zlib.gzip(raw)
+        server.set_route('/compressible') do |_request, writer|
+          writer.add_header('Content-Type', 'text/plain')
+          writer.add_header('Content-Encoding', 'gzip')
+          writer.write(compressed)
+          writer.finish
+        end
+        response = page.goto("#{server.prefix}/compressible")
+        expect(response.buffer.bytesize).to eq(raw.bytesize)
+        expect(response.encoded_data_length).to be >= compressed.bytesize
+        expect(response.encoded_data_length).to be < raw.bytesize
+      end
+    end
+
+    it 'should return 0 for cached responses' do
+      with_test_state do |page:, server:, **|
+        url = "#{server.prefix}/cached-encoded-length"
+        server.set_route('/cached-encoded-length') do |_request, writer|
+          writer.add_header('Cache-Control', 'public, max-age=3600')
+          writer.add_header('Content-Type', 'text/plain')
+          writer.write('cached-content-' * 100)
+          writer.finish
+        end
+        first = page.goto(url)
+        first.buffer
+        expect(first.from_cache?).to eq(false)
+        expect(first.encoded_data_length).to be > 1500
+        finished = async_promise { wait_for_event(page, 'requestfinished', predicate: ->(r) { r.url == url }) }
+        cached = page.goto(url)
+        finished.wait
+        expect(cached.from_cache?).to eq(true)
+        expect(cached.encoded_data_length).to eq(0)
+      end
+    end
+
+    it 'should not return a negative value for data: URLs' do
+      with_test_state do |page:, **|
+        length = nil
+        page.on('response') { |response| length = response.encoded_data_length if response.url == 'data:text/plain,hello' }
+        response = page.goto('data:text/plain,hello')
+        expect(length).to be >= 0
+        expect(response.encoded_data_length).to be >= 0
       end
     end
   end

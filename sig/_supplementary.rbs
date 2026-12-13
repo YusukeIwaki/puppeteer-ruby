@@ -16,6 +16,7 @@ module Puppeteer::DebugPrint
 end
 
 module Puppeteer::EventCallbackable
+  def listener_count: (String | Symbol) -> Integer
   class EventListeners
     include Enumerable[Proc]
 
@@ -161,6 +162,8 @@ class Puppeteer::Frame
 end
 
 class Puppeteer::FrameManager
+  def find_execution_context: (untyped context_id, Puppeteer::CDPSession session) -> Puppeteer::ExecutionContext?
+  def visualize_input: (bool clicks) -> void
   include Puppeteer::EventCallbackable
 
   class ExposedFunctionBinding
@@ -231,51 +234,12 @@ class Puppeteer::FrameManager
   def log_error: (StandardError error) -> void
 end
 
-class Puppeteer::NetworkCondition
-  def initialize: (download: Numeric, upload: Numeric, latency: Numeric) -> void
-  def self.new: (download: Numeric, upload: Numeric, latency: Numeric) -> Puppeteer::NetworkCondition
-end
-
 module Puppeteer::NetworkConditions
   def slow_3g: () -> Puppeteer::NetworkCondition
   def fast_3g: () -> Puppeteer::NetworkCondition
 
   def self.slow_3g: () -> Puppeteer::NetworkCondition
   def self.fast_3g: () -> Puppeteer::NetworkCondition
-end
-
-class Puppeteer::Target
-  class TargetInfo
-    def initialize: (Hash[String, untyped] options) -> void
-  end
-
-  def initialize: (target_info: Puppeteer::Target::TargetInfo, session: Puppeteer::CDPSession?, browser_context: Puppeteer::BrowserContext, target_manager: untyped, session_factory: Proc, ignore_https_errors: bool, default_viewport: Puppeteer::Viewport?, network_enabled: bool, is_page_target_callback: Proc, ?logger: untyped) -> void
-  def self.new: (target_info: Puppeteer::Target::TargetInfo, session: Puppeteer::CDPSession?, browser_context: Puppeteer::BrowserContext, target_manager: untyped, session_factory: Proc, ignore_https_errors: bool, default_viewport: Puppeteer::Viewport?, network_enabled: bool, is_page_target_callback: Proc, ?logger: untyped) -> Puppeteer::Target
-
-  def closed_callback: () -> void
-  def ignore_initialize_callback_promise: () -> void
-  def initialized?: () -> bool
-  def exposed?: () -> bool
-  def _add_child_target: (Puppeteer::Target target) -> untyped
-  def _remove_child_target: (Puppeteer::Target target) -> untyped
-  def _child_targets: () -> Set[Puppeteer::Target]
-  def session: () -> Puppeteer::CDPSession?
-  def create_cdp_session: () -> Puppeteer::CDPSession
-  def target_manager: () -> untyped
-  def page: () -> Puppeteer::Page?
-  def worker: () -> Puppeteer::CdpWebWorker?
-  def url: () -> String
-  def type: () -> String
-  def raw_type: () -> String
-  def browser: () -> Puppeteer::Browser
-  def browser_context: () -> Puppeteer::BrowserContext
-  def opener: () -> Puppeteer::Target?
-  def as_page: () -> Puppeteer::Page?
-  def handle_target_info_changed: (Puppeteer::Target::TargetInfo target_info) -> void
-
-  private
-
-  def handle_initialized: (bool success) -> bool
 end
 
 class Puppeteer::Page::Metrics
@@ -394,6 +358,7 @@ class Puppeteer::BrowserRunner
   def log_error: (untyped error) -> void
 
   class BrowserProcess
+    def wait: (Numeric timeout) -> Thread?
     def initialize: (Hash[String, String] env, String executable_path, Array[String]? args, ?pipe: bool) -> void
     def kill: () -> void
     def dispose: () -> void

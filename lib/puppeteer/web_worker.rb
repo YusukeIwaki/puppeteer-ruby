@@ -195,7 +195,7 @@ class Puppeteer::CdpWebWorker < Puppeteer::WebWorker
         remote_object = Puppeteer::RemoteObject.new(arg)
         Puppeteer::JSHandle.create(context: @world.execution_context, remote_object: remote_object)
       end
-      console_api_called&.call(@world, event)
+      console_api_called&.call(@world, event, self)
       emit_event(
         'console',
         Puppeteer::ConsoleMessage.new(
@@ -203,23 +203,42 @@ class Puppeteer::CdpWebWorker < Puppeteer::WebWorker
           values.map { |value| console_value_from_js_handle(value) }.join(' '),
           values,
           console_message_locations(event['stackTrace']),
+          worker: self,
         ),
       )
     rescue => err
       log_error(err)
     end
-    if exception_thrown
-      @client.on_event('Runtime.exceptionThrown') do |event|
-        exception_thrown.call(event['exceptionDetails'])
+    @client.on_event('Runtime.exceptionThrown') do |event|
+      details = event['exceptionDetails']
+      remote = Puppeteer::RemoteException.new(details, @world.execution_context)
+      begin
+        emit_event('exception', remote)
+        exception_thrown&.call(details, remote)
+      ensure
+        remote.handle&.dispose_symbol unless exception_thrown
       end
     end
     @client.once(CDPSessionEmittedEvents::Disconnected) do
+      unless @worker_loaded_promise.resolved?
+        @worker_loaded_promise.reject(Puppeteer::TargetCloseError.new(
+                                        method: 'Runtime.evaluate', error_message: 'Worker was closed before its script finished loading',
+        ))
+      end
       @world.dispose
     end
 
-    if network_manager
+    if !network_manager && ['service_worker', 'shared_worker'].include?(target_type)
+      network_manager = Puppeteer::NetworkManager.new(@client, false, nil, logger: logger)
+      network_manager.add_client(@client, worker: self)
       Async do
-        network_manager.add_client(@client)
+        network_manager.init
+      rescue => err
+        log_error(err)
+      end
+    elsif network_manager
+      Async do
+        network_manager.add_client(@client, worker: self)
       rescue => err
         log_error(err)
       end
@@ -272,6 +291,8 @@ class Puppeteer::CdpWebWorker < Puppeteer::WebWorker
 
   private def console_value_from_js_handle(handle)
     remote_object = handle.remote_object
+    return 'undefined' if remote_object.type == 'undefined'
+    return 'null' if remote_object.sub_type == 'null'
     return remote_object.value unless remote_object.object_id?
 
     description = remote_object.description.to_s
@@ -307,7 +328,7 @@ class Puppeteer::CdpWebWorker < Puppeteer::WebWorker
     when 'shared_worker'
       connection&.send_message('Target.closeTarget', targetId: @target_id)
     else
-      evaluate('() => self.close()')
+      @world.evaluate('() => self.close()')
     end
   end
 

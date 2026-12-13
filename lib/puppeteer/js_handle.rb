@@ -101,6 +101,11 @@ class Puppeteer::JSHandle
   # getProperties in JavaScript.
   # @return [Hash<String, JSHandle>]
   def properties
+    raise Puppeteer::Error.new('JSHandle is disposed!') if disposed?
+    unless @remote_object.object_id?
+      keys = evaluate('object => object == null ? [] : Object.keys(Object(object))')
+      return keys.to_h { |key| [key, property(key)] }
+    end
     response = @remote_object.properties(@client)
     response['result'].each_with_object({}) do |prop, h|
       next unless prop['enumerable'] && prop['value']
@@ -141,6 +146,7 @@ class Puppeteer::JSHandle
     rescue Puppeteer::Connection::ProtocolError => err
       if err.message.include?('Object reference chain is too long') ||
         err.message.include?("Object couldn't be returned by value")
+
         return nil
       end
       raise

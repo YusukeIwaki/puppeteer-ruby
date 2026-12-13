@@ -132,8 +132,14 @@ class Puppeteer::BrowserRunner
       raise LaunchError.new(err.message)
     end
 
+    def wait(timeout)
+      @thread.join(timeout)
+    end
+
     def kill
+      return unless @thread.alive?
       Process.kill(:KILL, @pid)
+      @thread.join
     rescue Errno::ESRCH
       # already killed
     end
@@ -212,6 +218,7 @@ class Puppeteer::BrowserRunner
     @closed = false
     @process_closing = -> {
       @proc.dispose
+      @exit_cleanup_unregister&.call
       @closed = true
       if @using_temp_user_data_dir
         FileUtils.rm_rf(@user_data_dir)
@@ -253,6 +260,7 @@ class Puppeteer::BrowserRunner
     elsif @connection
       begin
         @connection.send_message('Browser.close')
+        kill unless @proc.wait(5)
       rescue => error
         log_error(error)
         kill
@@ -267,6 +275,7 @@ class Puppeteer::BrowserRunner
     # If the process failed to launch (for example if the browser executable path
     # is invalid), then the process does not get a pid assigned. A call to
     # `proc.kill` would error, as the `pid` to-be-killed can not be found.
+    return if @closed
     @proc&.kill
 
     # Attempt to remove temporary profile directory to avoid littering.

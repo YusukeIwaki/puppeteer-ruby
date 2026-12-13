@@ -253,8 +253,8 @@ RSpec.describe 'Screenshots' do
       expect(element_handle.screenshot).to be_golden('screenshot-element-larger-than-viewport.png')
 
       expect(
-        page.evaluate('() => ({ w: window.innerWidth, h: window.innerHeight}))'),
-      ).to eq({ w: 500, h: 500 })
+        page.evaluate('() => ({ w: window.innerWidth, h: window.innerHeight})'),
+      ).to eq({ 'w' => 500, 'h' => 500 })
     end
 
     it 'should scroll element into view' do

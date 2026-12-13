@@ -14,7 +14,7 @@ class Puppeteer::ChromeTargetManager
     @connection = connection
     @target_filter_callback = target_filter_callback
     @target_factory = target_factory
-    if block_list && allow_list
+    if Array(block_list).any? && Array(allow_list).any?
       raise ArgumentError.new('Cannot specify both blocklist and allowlist')
     end
     if block_list && !block_list.is_a?(Array)
@@ -25,6 +25,7 @@ class Puppeteer::ChromeTargetManager
     end
     @block_list = map_patterns(block_list)
     @allow_list = map_patterns(allow_list)
+    @network_sessions = {}
     @target_interceptors = {}
     @initialize_promise = Async::Promise.new
     @initial_attach_done = false
@@ -62,7 +63,7 @@ class Puppeteer::ChromeTargetManager
 
   private def store_existing_targets_for_init
     @discovered_targets_by_target_id.each do |target_id, target_info|
-      if @target_filter_callback.call(target_info) && target_info.type == 'tab' && url_allowed?(target_info.url)
+      if @target_filter_callback.call(target_info) && target_info.type == 'tab' && target_info.subtype != 'unloaded' && url_allowed?(target_info.url)
         @target_ids_for_init << target_id
       end
     end
@@ -92,9 +93,32 @@ class Puppeteer::ChromeTargetManager
     @attached_targets_by_target_id
   end
 
-  def remove_extension_service_workers(extension_id)
+  def discovered_target_ids
+    @discovered_targets_by_target_id.keys.to_set
+  end
+
+  def close_target(target, worker_session)
+    result = @connection.send_message('Target.closeTarget', targetId: target.target_id)
+    raise Puppeteer::Error.new('The target does not support closing') if result['success'] == false
+    return unless target.raw_type == 'service_worker'
+
+    sessions = @attached_targets_by_session_id.filter_map do |id, attached|
+      @connection.session(id) if attached == target
+    end
+    (sessions + [worker_session]).compact.uniq.each do |session|
+      next unless session.connection
+      begin
+        (session.parent_session || @connection).send_message('Target.detachFromTarget', sessionId: session.id)
+      rescue Puppeteer::Connection::ProtocolError
+        raise if session.connection
+      end
+    end
+  end
+
+  def remove_extension_service_workers(extension_id, existing_ids = nil)
     extension_url = "chrome-extension://#{extension_id}/"
     target_ids = @discovered_targets_by_target_id.filter_map do |target_id, target_info|
+      next if existing_ids && !existing_ids.include?(target_id)
       if target_info.type == 'service_worker' && target_info.url.start_with?(extension_url)
         target_id
       end
@@ -144,6 +168,7 @@ class Puppeteer::ChromeTargetManager
   end
 
   private def handle_session_detached(session)
+    @network_sessions.delete(session)
     remove_attachment_listeners(session)
     @target_interceptors.delete(session)
   end
@@ -193,7 +218,7 @@ class Puppeteer::ChromeTargetManager
       return
     end
     original_target = @attached_targets_by_target_id[target_info.target_id]
-    if original_target&.target_info&.subtype && !target_info.subtype
+    if target_info.type == 'page' && original_target&.target_info&.subtype && !target_info.subtype
       session = original_target.session
       session&.parent_session&.emit_event(CDPSessionEmittedEvents::Swapped, session)
     end
@@ -234,6 +259,7 @@ class Puppeteer::ChromeTargetManager
       end
     }
 
+    @network_sessions[session] = target_info
     unless @connection.auto_attached?(target_info.target_id)
       Async do
         maybe_setup_network_conditions(session, target_info)
@@ -258,25 +284,8 @@ class Puppeteer::ChromeTargetManager
     # `this.#connection.isAutoAttached(targetInfo.targetId)`. In the future, we
     # should determine if a target is auto-attached or not with the help of
     # CDP.
-    if target_info.type == 'service_worker' && @connection.auto_attached?(target_info.target_id)
+    if target_info.type == 'service_worker' && !restricted? && @connection.auto_attached?(target_info.target_id)
       finish_initialization_if_ready(target_info.target_id)
-      unless url_allowed?(target_info.url)
-        Async do
-          setup_task = Async do
-            maybe_setup_network_conditions(session, target_info)
-          rescue => err
-            log_error(err)
-          end
-          run_promise = session.async_send_message('Runtime.runIfWaitingForDebugger')
-          Puppeteer::AsyncUtils.await(run_promise)
-          Puppeteer::AsyncUtils.await(setup_task)
-        rescue => err
-          log_error(err)
-        ensure
-          session.mark_ready
-        end
-        return
-      end
       @service_worker_detach_promises[target_info.target_id] ||= Async::Promise.new
       silent_detach.call(@service_worker_detach_promises[target_info.target_id])
       return if @attached_targets_by_target_id.has_key?(target_info.target_id)
@@ -373,6 +382,7 @@ class Puppeteer::ChromeTargetManager
     if parent_session.is_a?(Puppeteer::CDPSession)
       parent_session.target&._remove_child_target(target)
     end
+    return unless @attached_targets_by_target_id[target.target_id].equal?(target)
     @attached_targets_by_target_id.delete(target.target_id)
     emit_event(TargetManagerEmittedEvents::TargetGone, target)
   end
@@ -403,10 +413,36 @@ class Puppeteer::ChromeTargetManager
     end
   end
 
-  private def maybe_setup_network_conditions(session, target_info)
+  def restricted?
+    !!(@block_list&.any? || @allow_list&.any?)
+  end
+
+  def restrict_network(block_list, allow_list)
+    # Parse both lists before changing state or issuing protocol commands.
+    blocks = map_patterns(block_list)
+    allows = map_patterns(allow_list)
+    @block_list = blocks
+    @allow_list = allows
+    tasks = @network_sessions.map do |session, info|
+      -> { maybe_setup_network_conditions(session, info, reset: true) }
+    end
+    if restricted?
+      @attached_targets_by_target_id.each_value do |target|
+        next unless target.raw_type == 'service_worker'
+        next if @attached_targets_by_session_id.value?(target)
+        tasks << lambda do
+          wait_for_service_worker_detach(target.target_id)
+          @connection.create_session(target.target_info, auto_attach_emulated: true)
+        end
+      end
+    end
+    Puppeteer::AsyncUtils.await_promise_all(*tasks) unless tasks.empty?
+  end
+
+  private def maybe_setup_network_conditions(session, target_info, reset: false)
     block_list = @block_list || []
     allow_list = @allow_list || []
-    return if block_list.empty? && allow_list.empty?
+    return if !reset && block_list.empty? && allow_list.empty?
 
     matched_network_conditions = block_list.map do |item|
       {
@@ -440,7 +476,7 @@ class Puppeteer::ChromeTargetManager
     worker_types = ['worker', 'service_worker', 'shared_worker']
     promises << session.async_send_message('Network.enable') if worker_types.include?(target_info.type)
     params = {
-      offline: block_list.empty? ? nil : true,
+      offline: allow_list.empty? ? !block_list.empty? : nil,
       matchedNetworkConditions: matched_network_conditions,
     }.compact
     promises << session.async_send_message('Network.emulateNetworkConditionsByRule', params)

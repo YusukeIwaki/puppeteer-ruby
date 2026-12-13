@@ -128,7 +128,7 @@ class Puppeteer::IsolaatedWorld
   def extension
     return nil unless @world_id.is_a?(String)
 
-    frame.page.browser.extensions[@world_id]
+    frame.page.browser.cached_extension(@world_id)
   end
 
   def detached?
@@ -407,10 +407,13 @@ class Puppeteer::IsolaatedWorld
   # @param delay [Number]
   # @param button [String] "left"|"right"|"middle"
   # @param count [Number]
-  def click(selector, delay: nil, button: nil, count: nil)
+  # @rbs offset: Hash[Symbol, Numeric]? -- Click offset
+  # @rbs check_coverage: bool -- Check for an obscured click point
+  def click(selector, delay: nil, button: nil, count: nil, offset: nil, check_coverage: true)
     handle = query_selector(selector) or raise ElementNotFoundError.new(selector)
-    handle.click(delay: delay, button: button, count: count)
-    handle.dispose
+    handle.click(delay: delay, button: button, count: count, offset: offset, check_coverage: check_coverage)
+  ensure
+    handle&.dispose
   end
 
   # @param selector [String]

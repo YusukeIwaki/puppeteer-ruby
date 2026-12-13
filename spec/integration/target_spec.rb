@@ -242,12 +242,12 @@ RSpec.describe 'Target' do
       context.on('targetchanged', &listener)
 
       target, new_page = await_promises(
-        async_promise { wait_for_event(context, 'targetcreated') },
+        async_promise { wait_for_event(context, 'targetcreated', predicate: ->(t) { t.type == 'page' }) },
         async_promise { context.new_page },
       )
       expect(target.url).to eq('about:blank')
 
-      target_promise = async_promise { wait_for_event(context, 'targetcreated') }
+      target_promise = async_promise { wait_for_event(context, 'targetcreated', predicate: ->(t) { t.type == 'page' }) }
       evaluate_promise = async_promise { new_page.evaluate('() => window.open("about:blank")') }
       target2 = target_promise.wait
       expect(target2.url).to eq('about:blank')
@@ -296,7 +296,7 @@ RSpec.describe 'Target' do
     with_test_state do |page:, server:, context:, **|
       page.goto(server.empty_page)
 
-      created_target_promise = async_promise { wait_for_event(context, 'targetcreated') }
+      created_target_promise = async_promise { wait_for_event(context, 'targetcreated', predicate: ->(t) { t.type == 'page' }) }
       page.goto("#{server.prefix}/popup/window-open.html")
       created_target = created_target_promise.wait
 
@@ -306,11 +306,22 @@ RSpec.describe 'Target' do
     end
   end
 
+  describe 'Target.close' do
+    it 'should do nothing if the target is already closed' do
+      with_test_state do |context:, **|
+        target = context.new_page.target
+        target.close
+        target.close
+        expect(context.targets).not_to include(target)
+      end
+    end
+  end
+
   describe 'Browser.waitForTarget' do
     it 'should wait for a target' do
       with_test_state do |browser:, server:, context:, **|
         target_promise = browser.async_wait_for_target(
-          predicate: ->(target) { target.url == server.empty_page },
+          predicate: ->(target) { target.type == 'page' && !target.subtype && target.url == server.empty_page },
           timeout: 3000,
         )
 

@@ -45,9 +45,17 @@ class Puppeteer::Browser
 
   private def default_is_page_target_callback: (untyped target_info) -> untyped
 
+  # @rbs clicks: bool? -- Show click indicators, nil resets the setting
+  # @rbs return: void -- Update open pages and the default for new pages
+  def visualize_input: (?clicks: bool?) -> void
+
+  attr_reader visualize_clicks: untyped
+
   attr_reader is_page_target_callback: untyped
 
   attr_reader logger: untyped
+
+  attr_reader screenshot_task_queue: untyped
 
   # @rbs event_name: (String | Symbol) -- Browser event name
   # @rbs &block: ^(untyped) -> void -- Event handler
@@ -179,12 +187,12 @@ class Puppeteer::Browser
 
   # @rbs path: String -- Extension path
   # @rbs enabled_in_incognito: bool -- Enable in Incognito and OTR profiles
-  # @rbs return: String -- Installed extension id
-  def install_extension: (String path, ?enabled_in_incognito: bool) -> String
+  # @rbs return: Puppeteer::Extension -- Installed extension
+  def install_extension: (String path, ?enabled_in_incognito: bool) -> Puppeteer::Extension
 
-  # @rbs extension_id: String -- Extension id
+  # @rbs extension_id: String | Puppeteer::Extension -- Extension or ID to remove
   # @rbs return: void -- No return value
-  def uninstall_extension: (String extension_id) -> void
+  def uninstall_extension: (String | Puppeteer::Extension extension_id) -> void
 
   # @rbs manifest_id: String -- ID from the web app manifest
   # @rbs install_url_or_bundle_url: String -- URL used to install the app or its signed bundle
@@ -211,8 +219,23 @@ class Puppeteer::Browser
   # @rbs return: Hash[String, Puppeteer::Extension] -- Installed extensions
   def extensions: () -> Hash[String, Puppeteer::Extension]
 
+  # @rbs id: String -- Extension ID
+  # @rbs return: Puppeteer::Extension? -- Cached extension for a realm
+  def cached_extension: (String id) -> Puppeteer::Extension?
+
+  # @rbs id: String -- Extension ID
+  # @rbs return: void -- Refresh once per unknown extension
+  def prefetch_extension: (String id) -> void
+
+  private def fetch_extensions: (untyped generation) -> untyped
+
   # @rbs return: bool -- Whether issue events are enabled
   def issues_enabled?: () -> bool
+
+  # @rbs block_list: Array[String]? -- URL patterns to block
+  # @rbs allow_list: Array[String]? -- URL patterns to allow
+  # @rbs return: void -- Replace restrictions on all active and future sessions
+  def restrict_network: (?block_list: Array[String]?, ?allow_list: Array[String]?) -> void
 
   # @rbs return: Array[String]? -- URL block list patterns
   def block_list: () -> Array[String]?

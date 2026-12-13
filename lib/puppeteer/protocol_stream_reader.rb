@@ -4,12 +4,28 @@ class Puppeteer::ProtocolStreamReader
     @handle = handle
   end
 
-  # @returns [Enumerable<String>]
+  include Enumerable
+
   def read_as_chunks
-    Enumerator.new do |out|
-      io_read { |data| out << data }
-      io_close
+    self
+  end
+
+  def each(&block)
+    return enum_for(:each) unless block
+    return if @closed
+
+    begin
+      io_read(&block)
+    ensure
+      close
     end
+  end
+
+  def close
+    return if @closed
+
+    @closed = true
+    @client.send_message('IO.close', handle: @handle)
   end
 
   private def io_read(&block)
@@ -25,10 +41,5 @@ class Puppeteer::ProtocolStreamReader
         end
       block.call(data)
     end
-  end
-
-
-  private def io_close
-    @client.send_message('IO.close', handle: @handle)
   end
 end

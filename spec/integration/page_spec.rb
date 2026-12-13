@@ -427,7 +427,7 @@ RSpec.describe Puppeteer::Page do
         Async::Promise.new.tap { |promise| page.once('console') { |m| promise.resolve(m) } },
         async_promise { page.evaluate('() => console.error(window)') },
       ).first
-      expect(['[object Object]', '[object Window]']).to include(message.text)
+      expect(message.text).to eq('[object Object]').or(eq('[object Window]'))
     end
 
     it 'should return remote objects' do
@@ -440,7 +440,7 @@ RSpec.describe Puppeteer::Page do
       JAVASCRIPT
       log = log_promise.wait
 
-      expect(['1 2 3 [object Object]', '1 2 3 [object Window]']).to include(log.text)
+      expect(log.text).to eq('1 2 3 [object Object]').or(eq('1 2 3 [object Window]'))
       expect(log.args.length).to eq(4)
       property = log.args[3].property('test')
       expect(property.json_value).to eq(1)
@@ -949,11 +949,9 @@ RSpec.describe Puppeteer::Page do
 
       error = nil
       navigation_promise = async_promise do
-        begin
-          page.goto("#{server_prefix}/frames/one-frame.html", wait_until: 'networkidle0')
-        rescue StandardError => err
-          error = err
-        end
+        page.goto("#{server_prefix}/frames/one-frame.html", wait_until: 'networkidle0')
+      rescue StandardError => err
+        error = err
       end
 
       request = iframe_request_promise.wait
@@ -1772,7 +1770,14 @@ RSpec.describe Puppeteer::Page do
   describe 'Page.Events.Close' do
     it 'should work with window.close' do
       new_page_promise = Async::Promise.new.tap do |promise|
-        page.browser_context.once('targetcreated') { |target| promise.resolve(target.page) }
+        context = page.browser_context
+        listener = lambda do |target|
+          next unless target.type == 'page'
+
+          context.off('targetcreated', listener)
+          promise.resolve(target.page)
+        end
+        context.on('targetcreated', &listener)
       end
       page.evaluate("() => { (window['newPage'] = window.open('about:blank')) }")
       new_page = new_page_promise.wait

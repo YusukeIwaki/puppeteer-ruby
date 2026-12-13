@@ -173,6 +173,23 @@ RSpec.describe Puppeteer::JSHandle do
         handle.dispose
       end
     end
+
+    it 'should work with primitive values' do
+      with_test_state do |page:, **|
+        number = page.evaluate_handle('() => 42')
+        expect(number.properties.size).to eq(0)
+        string = page.evaluate_handle("() => 'ab'")
+        properties = string.properties
+        expect(properties.size).to eq(2)
+        expect(properties['0']).to be_truthy
+        expect(properties['0'].json_value).to eq('a')
+        expect(properties['1']).to be_truthy
+        expect(properties['1'].json_value).to eq('b')
+        properties.each_value(&:dispose)
+        number.dispose
+        string.dispose
+      end
+    end
   end
 
   describe 'JSHandle.asElement' do

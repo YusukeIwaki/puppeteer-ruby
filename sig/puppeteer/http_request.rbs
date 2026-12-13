@@ -15,6 +15,8 @@ class Puppeteer::HTTPRequest
 
     def client=: (untyped client) -> untyped
 
+    def worker=: (untyped worker) -> untyped
+
     def interception_id: () -> untyped
 
     # @param response [Puppeteer::HTTPResponse]
@@ -61,6 +63,11 @@ class Puppeteer::HTTPRequest
 
   attr_reader internal: untyped
 
+  attr_reader worker: untyped
+
+  # @rbs return: Puppeteer::Page? -- Initiating page for a frame request
+  def page: () -> Puppeteer::Page?
+
   attr_reader client: untyped
 
   attr_reader url: untyped
@@ -86,6 +93,9 @@ class Puppeteer::HTTPRequest
 
   # @rbs return: String? -- Post data string if available
   def fetch_post_data: () -> String?
+
+  # @rbs return: String? -- Unmodified request bytes
+  def content: () -> String?
 
   def inspect: () -> untyped
 
@@ -139,6 +149,10 @@ class Puppeteer::HTTPRequest
   def redirect_chain: () -> untyped
 
   def failure: () -> untyped
+
+  def self.validate_headers: (untyped headers) -> untyped
+
+  private def claim_payload: (untyped action, untyped priority) -> untyped
 
   private def headers_to_array: (untyped headers) -> untyped
 

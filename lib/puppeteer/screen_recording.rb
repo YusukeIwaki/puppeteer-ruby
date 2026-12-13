@@ -97,6 +97,7 @@ class Puppeteer::ScreenRecording
       maxHeight: @options[:max_height],
       frameRate: frame_rate,
     }.compact
+    params[:captureArea] = 'browserWindow' if @options[:browser_window]
     result = client.send_message('Page.startScreenRecording', **params)
     @stream_handle = result['stream']
     nil

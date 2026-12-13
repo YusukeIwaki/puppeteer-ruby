@@ -22,6 +22,10 @@ class Puppeteer::HTTPRequest
       @request.instance_variable_set(:@client, client)
     end
 
+    def worker=(worker)
+      @request.instance_variable_set(:@worker, worker)
+    end
+
     def interception_id
       @request.instance_variable_get(:@interception_id)
     end
@@ -94,6 +98,8 @@ class Puppeteer::HTTPRequest
   def initialize(client, frame, interception_id, allow_interception, event, redirect_chain, logger: nil)
     @logger = logger
     @client = client
+    @interception_client = client
+    @payload_priorities = {}
     @request_id = event['requestId']
     @is_navigation_request = event['requestId'] == event['loaderId'] && event['type'] == 'Document'
     @interception_id = interception_id
@@ -104,6 +110,8 @@ class Puppeteer::HTTPRequest
     resource_type = event['type'] || event['resourceType'] || 'other'
     @resource_type = resource_type.downcase
     @method = event['request']['method']
+    entries = event.dig('request', 'postDataEntries')
+    @complete_post_data = entries && !entries.empty? && entries.all? { |entry| entry['bytes'] }
     @post_data = parse_post_data(event)
     has_post_data = event.dig('request', 'hasPostData')
     @has_post_data = has_post_data.nil? ? !@post_data.nil? : has_post_data
@@ -123,6 +131,12 @@ class Puppeteer::HTTPRequest
   end
 
   attr_reader :internal
+  attr_reader :worker
+
+  # @rbs return: Puppeteer::Page? -- Initiating page for a frame request
+  def page
+    @frame&.page
+  end
   attr_reader :client, :url, :resource_type, :method, :post_data, :response, :frame, :initiator
 
   def update_headers(headers)
@@ -142,8 +156,17 @@ class Puppeteer::HTTPRequest
 
   # @rbs return: String? -- Post data string if available
   def fetch_post_data
+    content&.force_encoding(Encoding::UTF_8)&.scrub
+  end
+
+  # @rbs return: String? -- Unmodified request bytes
+  def content
+    if @interception_id && @allow_interception && !@interception_handled && @complete_post_data
+      return @post_data&.b
+    end
     response = @client.send_message('Network.getRequestPostData', requestId: @request_id)
-    response['postData']
+    data = response['postData']
+    response['base64Encoded'] ? Base64.decode64(data) : data&.b
   rescue => err
     log_error(err)
     nil
@@ -271,6 +294,21 @@ class Puppeteer::HTTPRequest
     end
   end
 
+  def self.validate_headers(headers)
+    headers&.each do |key, value|
+      if /[\r\n]/.match?(key.to_s) || /[\r\n]/.match?(Array(value).join(', '))
+        raise ArgumentError.new(%(Invalid header: CRLF characters are not allowed in header names or values (header: "#{key}").))
+      end
+    end
+  end
+
+  private def claim_payload(action, priority)
+    current = @payload_priorities[action]
+    return false if current && current > priority
+    @payload_priorities[action] = priority
+    true
+  end
+
   private def headers_to_array(headers)
     return nil unless headers
 
@@ -319,6 +357,7 @@ class Puppeteer::HTTPRequest
     assert_interception_not_handled
     return unless can_be_intercepted?
 
+    self.class.validate_headers(headers)
     overrides = {
       url: url,
       method: method,
@@ -331,7 +370,7 @@ class Puppeteer::HTTPRequest
       return
     end
 
-    @continue_request_overrides = overrides
+    @continue_request_overrides = overrides if claim_payload(:continue, priority)
     if @intercept_resolution_state.priority_unspecified? || priority > @intercept_resolution_state.priority
       @intercept_resolution_state = InterceptResolutionState.continue(priority: priority)
       return
@@ -358,7 +397,7 @@ class Puppeteer::HTTPRequest
       ).compact
       overrides.delete(:post_data)
 
-      @client.send_message('Fetch.continueRequest',
+      @interception_client.send_message('Fetch.continueRequest',
         requestId: @interception_id,
         **overrides,
       )
@@ -391,11 +430,14 @@ class Puppeteer::HTTPRequest
     assert_interception_not_handled
     return unless can_be_intercepted?
 
+    self.class.validate_headers(headers)
+    self.class.validate_headers('content-type' => content_type)
     if priority.nil?
       respond_impl(status: status, headers: headers, content_type: content_type, body: body)
       return
     end
 
+    return unless claim_payload(:respond, priority)
     @response_for_request = {
       status: status,
       headers: headers,
@@ -429,6 +471,7 @@ class Puppeteer::HTTPRequest
 
     mock_response_headers = {}
     headers&.each do |key, value|
+      next if value.nil?
       mock_response_headers[key.to_s.downcase] =
         if value.is_a?(Array)
           value.map(&:to_s)
@@ -445,7 +488,7 @@ class Puppeteer::HTTPRequest
 
     mock_response = {
       responseCode: status || 200,
-      responsePhrase: STATUS_TEXTS[(status || 200).to_s],
+      responsePhrase: STATUS_TEXTS[(status || 200).to_s] || 'Unknown',
       responseHeaders: headers_to_array(mock_response_headers),
       body: parsed_body && parsed_body[:base64],
     }.compact
@@ -453,7 +496,7 @@ class Puppeteer::HTTPRequest
     begin
       raise Puppeteer::Error.new('HTTPRequest is missing interception id needed for Fetch.fulfillRequest') if @interception_id.nil?
 
-      @client.send_message('Fetch.fulfillRequest',
+      @interception_client.send_message('Fetch.fulfillRequest',
         requestId: @interception_id,
         **mock_response,
       )
@@ -490,7 +533,7 @@ class Puppeteer::HTTPRequest
     if priority.nil?
       return abort_impl(error_reason)
     end
-    @abort_error_reason = error_reason
+    @abort_error_reason = error_reason if claim_payload(:abort, priority)
 
     if @intercept_resolution_state.priority_unspecified? || priority >= @intercept_resolution_state.priority
       @intercept_resolution_state = InterceptResolutionState.abort(priority: priority)
@@ -503,7 +546,7 @@ class Puppeteer::HTTPRequest
     begin
       raise Puppeteer::Error.new('HTTPRequest is missing interception id needed for Fetch.failRequest') if @interception_id.nil?
 
-      @client.send_message('Fetch.failRequest',
+      @interception_client.send_message('Fetch.failRequest',
         requestId: @interception_id,
         errorReason: error_reason || ERROR_REASONS.fetch('failed'),
       )

@@ -17,7 +17,18 @@ class Puppeteer::WebSocketTransport
   # @return [Puppeteer::WebSocketTransport]
   def self.create(url, headers: nil, ws_options: nil, logger: nil)
     transport = new(url, headers: headers, ws_options: ws_options, logger: logger)
-    transport.connect.wait
+    promise = transport.connect
+    timeout = ws_options && ws_options[:handshake_timeout]
+    if timeout && timeout > 0
+      begin
+        Puppeteer::AsyncUtils.async_timeout(timeout, promise).wait
+      rescue Async::TimeoutError
+        transport.close
+        raise Puppeteer::TimeoutError.new('Opening handshake has timed out')
+      end
+    else
+      promise.wait
+    end
     transport
   end
 
@@ -172,7 +183,10 @@ class Puppeteer::WebSocketTransport
     while (message = connection.read)
       next if message.nil?
 
-      @on_message&.call(message.to_str)
+      data = message.to_str
+      limit = @ws_options.fetch(:max_payload, 256 * 1024 * 1024)
+      raise IOError.new('Max payload size exceeded') if limit.positive? && data.bytesize > limit
+      @on_message&.call(data)
     end
   rescue Async::Stop
     # Task stopped; no-op.

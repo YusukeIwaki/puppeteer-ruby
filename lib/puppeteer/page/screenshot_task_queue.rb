@@ -1,23 +1,16 @@
 class Puppeteer::Page
   class ScreenshotTaskQueue
     def initialize
-      @chain = Async::Promise.new.tap { |promise| promise.resolve(nil) }
+      @semaphore = Async::Semaphore.new(1)
     end
 
-    def post_task(&block)
-      previous = @chain
-      result_promise = Async::Promise.new
-      @chain = result_promise
+    def acquire
+      @semaphore.acquire
+      Puppeteer::BrowserContext::ScreenshotGuard.new(@semaphore)
+    end
 
-      Async do
-        previous.wait
-        result = block.call
-        result_promise.resolve(result)
-      rescue => err
-        result_promise.reject(err)
-      end
-
-      result_promise.wait
+    def wait
+      acquire if @semaphore.blocking?
     end
   end
 end

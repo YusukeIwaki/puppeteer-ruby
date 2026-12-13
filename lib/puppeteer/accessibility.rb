@@ -39,8 +39,6 @@ class Puppeteer::Accessibility
     default_root = AXNode.create_tree(@frame, response.fetch('nodes', []))
     return nil unless default_root
 
-    populate_iframes(default_root, interesting_only: interesting_only) if include_iframes
-
     needle = default_root
     if backend_node_id
       needle = default_root.find do |node|
@@ -48,12 +46,16 @@ class Puppeteer::Accessibility
       end
     end
     return nil unless needle
+    populate_iframes(needle, interesting_only: interesting_only) if include_iframes
 
     return serialize_tree(needle).first unless interesting_only
 
     interesting_nodes = Set.new
     collect_interesting_nodes(interesting_nodes, default_root, false)
-    serialize_tree(needle, interesting_nodes).first
+    nodes = serialize_tree(needle, interesting_nodes)
+    return nodes.first unless nodes.length > 1
+
+    needle.serialize.tap { |container| container['children'] = nodes }
   end
 
   private def describe_backend_node(root)
@@ -65,7 +67,7 @@ class Puppeteer::Accessibility
   end
 
   private def populate_iframes(root, interesting_only:)
-    if root.role == 'Iframe' && root.payload['backendDOMNodeId']
+    if %w[Iframe IframePresentational].include?(root.role) && root.payload['backendDOMNodeId']
       begin
         handle = @frame.main_world.adopt_backend_node(root.payload['backendDOMNodeId'])
         frame = handle&.content_frame
@@ -130,6 +132,7 @@ class Puppeteer::Accessibility
     # @rbs payload: Hash[String, untyped] -- CDP AX node payload
     def initialize(frame, payload)
       @frame = frame
+      @loader_id = frame.loader_id
       @payload = payload
       @children = []
       @iframe_snapshot = nil
@@ -208,7 +211,7 @@ class Puppeteer::Accessibility
       values = {
         'role' => @role,
         'backendNodeId' => @payload['backendDOMNodeId'],
-        'loaderId' => @frame.loader_id,
+        'loaderId' => @loader_id,
       }
       %w[name value description keyshortcuts roledescription valuetext url].each do |key|
         values[key] = properties[key] if properties.key?(key)
@@ -291,7 +294,7 @@ class Puppeteer::Accessibility
 
     private def element_handle
       backend_node_id = @payload['backendDOMNodeId']
-      return nil unless backend_node_id
+      return nil unless backend_node_id && @frame.loader_id == @loader_id
 
       handle = @frame.main_world.adopt_backend_node(backend_node_id)
       element = handle.evaluate_handle(<<~JAVASCRIPT)

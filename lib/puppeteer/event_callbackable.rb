@@ -22,7 +22,9 @@ module Puppeteer::EventCallbackable
 
     # @param handler [Proc] Listener proc
     def delete_by_handler(handler)
-      id, = @listeners.find { |_, listener| listener == handler }
+      id, = @listeners.find do |_, listener|
+        listener == handler || listener.instance_variable_get(:@once_handler) == handler
+      end
       @listeners.delete(id) if id
     end
 
@@ -30,6 +32,10 @@ module Puppeteer::EventCallbackable
     def each(&block)
       @listeners.values.each(&block)
     end
+  end
+
+  def listener_count(event_name)
+    @event_listeners&.fetch(event_name.to_s, nil)&.count || 0
   end
 
   def add_event_listener(event_name, &block)
@@ -49,7 +55,7 @@ module Puppeteer::EventCallbackable
   end
 
   def remove_event_listener(*id_args)
-    (@event_listeners ||= {}).each do |event_name, listeners|
+    (@event_listeners ||= {}).each_value do |listeners|
       id_args.each do |id|
         listeners.delete(id)
       end
@@ -57,14 +63,13 @@ module Puppeteer::EventCallbackable
   end
 
   def observe_first(event_name, &block)
-    listener_id = add_event_listener(event_name) do |*args, **kwargs|
-      if kwargs.empty?
-        block.call(*args)
-      else
-        block.call(*args, **kwargs)
-      end
+    listener_id = nil
+    wrapper = proc do |*args, **kwargs|
       remove_event_listener(listener_id)
+      block.call(*args, **kwargs)
     end
+    wrapper.instance_variable_set(:@once_handler, block)
+    listener_id = add_event_listener(event_name, &wrapper)
   end
 
   alias_method :once, :observe_first

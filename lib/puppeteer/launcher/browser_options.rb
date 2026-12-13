@@ -42,7 +42,7 @@ module Puppeteer::Launcher
       if @allow_list && !@allow_list.is_a?(Array)
         raise ArgumentError.new('allow_list must be an Array of URL patterns')
       end
-      if @block_list && @allow_list
+      if @block_list&.any? && @allow_list&.any?
         raise ArgumentError.new('Cannot specify both blocklist and allowlist')
       end
       [*@block_list, *@allow_list].each do |pattern|

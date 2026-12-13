@@ -76,14 +76,14 @@ class Puppeteer::Connection
     @sessions = {}
     @sessions_mutex = Mutex.new
     @closed = false
-    @manually_attached = Set.new
+    @manually_attached = Hash.new(0)
   end
 
   attr_reader :protocol_timeout, :logger
   attr_writer :reject_emulate_network_conditions_calls
 
   def ensure_command_allowed!(method)
-    return unless method == 'Network.emulateNetworkConditions'
+    return unless ['Network.emulateNetworkConditions', 'Network.overrideNetworkState'].include?(method)
     return unless @reject_emulate_network_conditions_calls
 
     raise Puppeteer::Error.new(
@@ -426,12 +426,17 @@ class Puppeteer::Connection
   # @param {Protocol.Target.TargetInfo} targetInfo
   # @return [CDPSession]
   def create_session(target_info, auto_attach_emulated: false)
-    unless auto_attach_emulated
-      @manually_attached << target_info.target_id
+    id = target_info.target_id
+    @manually_attached[id] += 1 unless auto_attach_emulated
+    begin
+      result = send_message('Target.attachToTarget', targetId: id, flatten: true)
+      session_id = result['sessionId']
+    ensure
+      unless auto_attach_emulated
+        @manually_attached[id] -= 1
+        @manually_attached.delete(id) if @manually_attached[id].zero?
+      end
     end
-    result = send_message('Target.attachToTarget', targetId: target_info.target_id, flatten: true)
-    session_id = result['sessionId']
-    @manually_attached.delete(target_info.target_id)
     @sessions_mutex.synchronize { @sessions[session_id] }.tap { |session| session&.mark_ready }
   end
 

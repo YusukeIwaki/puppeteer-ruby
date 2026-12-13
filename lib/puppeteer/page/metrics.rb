@@ -2,6 +2,8 @@ class Puppeteer::Page
   class Metrics
     SUPPORTED_KEYS = Set.new([
       'Timestamp',
+      'DomContentLoaded',
+      'NavigationStart',
       'Documents',
       'Frames',
       'JSEventListeners',

@@ -25,7 +25,8 @@ class Puppeteer::Tracing
   ].freeze
 
   def start(path: nil, screenshots: nil, categories: nil, buffer_size: nil)
-    option_categories = categories || DEFAULT_CATEGORIES.dup
+    raise Puppeteer::Error.new('Cannot start recording trace while already recording trace.') if @recording
+    option_categories = (categories || DEFAULT_CATEGORIES).dup
 
     if screenshots
       option_categories << 'disabled-by-default-devtools.screenshot'
@@ -40,23 +41,36 @@ class Puppeteer::Tracing
       includedCategories: in_cat,
     }
     trace_config[:traceBufferSizeInKb] = buffer_size unless buffer_size.nil?
-    @client.send_message('Tracing.start',
-      transferMode: 'ReturnAsStream',
-      traceConfig: trace_config,
-    )
+    begin
+      @client.send_message('Tracing.start',
+        transferMode: 'ReturnAsStream',
+        traceConfig: trace_config,
+      )
+    rescue
+      @recording = false
+      raise
+    end
   end
 
   def stop
-    stream_promise = Async::Promise.new.tap do |future|
-      @client.once('Tracing.tracingComplete') do |event|
-        future.resolve(event['stream'])
+    client = @client
+    promise = Async::Promise.new
+    complete = client.add_event_listener('Tracing.tracingComplete') do |event|
+      promise.resolve(event['stream']) unless promise.resolved?
+    end
+    disconnected = client.add_event_listener(CDPSessionEmittedEvents::Disconnected) do
+      unless promise.resolved?
+        promise.reject(Puppeteer::TargetCloseError.new(method: 'Tracing.end', error_message: 'Tracing failed: Target closed.'))
       end
     end
-    @client.send_message('Tracing.end')
-    @recording = false
-
-    stream = stream_promise.wait
-    chunks = Puppeteer::ProtocolStreamReader.new(client: @client, handle: stream).read_as_chunks
+    begin
+      client.send_message('Tracing.end')
+      stream = promise.wait
+    ensure
+      @recording = false
+      client.remove_event_listener(complete, disconnected)
+    end
+    chunks = Puppeteer::ProtocolStreamReader.new(client: client, handle: stream).read_as_chunks
 
     StringIO.open do |stringio|
       if @path
@@ -77,5 +91,7 @@ class Puppeteer::Tracing
 
       stringio.string
     end
+  ensure
+    chunks&.close
   end
 end

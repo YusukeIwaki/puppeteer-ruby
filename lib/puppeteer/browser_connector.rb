@@ -94,7 +94,8 @@ class Puppeteer::BrowserConnector
   # @return [Puppeteer::Connection]
   private def connect_with_browser_url(browser_url)
     uri = URI(browser_url)
-    uri.path = '/json/version'
+    uri.path = "#{uri.path.delete_suffix('/')}/json/version"
+    uri.fragment = nil
     response_body = Net::HTTP.get(uri, ws_headers || {})
     json = JSON.parse(response_body)
     connection_url = json['webSocketDebuggerUrl']
@@ -121,6 +122,8 @@ class Puppeteer::BrowserConnector
       end
 
       connect_with_browser_ws_endpoint("ws://localhost:#{port}#{raw_path}")
+    rescue Errno::EACCES, Errno::EPERM
+      raise Puppeteer::Error.new("Could not read DevToolsActivePort for #{channel} at #{port_path}: permission denied")
     rescue StandardError
       raise Puppeteer::Error.new("Could not find DevToolsActivePort for #{channel} at #{port_path}")
     end

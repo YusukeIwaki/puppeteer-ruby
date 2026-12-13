@@ -58,6 +58,12 @@ module BrowserEmittedEvents ; end
   # Emitted when a target is destroyed, for example when a page is closed.
   # Contains a Target instance.
   TargetDestroyed: 'targetdestroyed',
+  Console: 'console',
+  Request: 'request',
+  RequestServedFromCache: 'requestservedfromcache',
+  Response: 'response',
+  RequestFailed: 'requestfailed',
+  RequestFinished: 'requestfinished',
 }.define_const_into(BrowserEmittedEvents)
 
 module BrowserContextEmittedEvents ; end
@@ -75,6 +81,12 @@ module BrowserContextEmittedEvents ; end
   # Emitted when a target is destroyed within the browser context, for example when a page is closed.
   # Contains a Target instance.
   TargetDestroyed: 'targetdestroyed',
+  Console: 'console',
+  Request: 'request',
+  RequestServedFromCache: 'requestservedfromcache',
+  Response: 'response',
+  RequestFailed: 'requestfailed',
+  RequestFinished: 'requestfinished',
 }.define_const_into(BrowserContextEmittedEvents)
 
 # We use symbols to prevent any external parties listening to these events.
@@ -136,6 +148,9 @@ module PageEmittedEvents ; end
   FrameDetached: 'framedetached',
   # Emitted when a frame is navigated to a new URL. Will contain a {@link Frame}.
   FrameNavigated: 'framenavigated',
+  FrameNavigatedNewDocument: 'framenavigatednewdocument',
+  FrameNavigatedSameDocument: 'framenavigatedsamedocument',
+  Exception: 'exception',
 
   # Emitted when a DevTools issue is reported.
   Issue: 'issue',

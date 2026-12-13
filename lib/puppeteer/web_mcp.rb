@@ -12,6 +12,8 @@ class Puppeteer::WebMCPTool
     @name = tool['name']
     @description = tool['description']
     @input_schema = tool['inputSchema']
+    @output_schema = tool['outputSchema']
+    @tool_id = tool['toolId']
     @annotations = tool['annotations']
     @frame = frame
     @backend_node_id = tool['backendNodeId']
@@ -28,7 +30,7 @@ class Puppeteer::WebMCPTool
     end
   end
 
-  attr_reader :name, :description, :input_schema, :annotations, :frame,
+  attr_reader :name, :description, :input_schema, :output_schema, :tool_id, :annotations, :frame,
               :location, :raw_stack_trace
 
   # @rbs return: Puppeteer::ElementHandle? -- Declarative form element
@@ -128,7 +130,7 @@ class Puppeteer::WebMCP
   def invoke_tool(tool, input)
     @client.send_message('WebMCP.invokeTool', {
       frameId: tool.frame.id,
-      toolName: tool.name,
+      **(tool.tool_id ? { toolId: tool.tool_id } : { toolName: tool.name }),
       input: input,
     })
   end
@@ -170,7 +172,7 @@ class Puppeteer::WebMCP
       frame_tools = (@tools[payload['frameId']] ||= {})
       listen_to_context_destroyed(frame) if frame_tools.empty?
       tool = Puppeteer::WebMCPTool.new(self, payload, frame)
-      frame_tools[tool.name] = tool
+      frame_tools[tool.tool_id || tool.name] = tool
       tool
     end
     emit_event('toolsadded', ToolsEvent.new(tools: added))
@@ -178,15 +180,15 @@ class Puppeteer::WebMCP
 
   private def handle_tools_removed(event)
     removed = event.fetch('tools', []).filter_map do |payload|
-      tool = @tools.dig(payload['frameId'], payload['name'])
-      @tools[payload['frameId']]&.delete(payload['name'])
+      tool = @tools.dig(payload['frameId'], payload['toolId'] || payload['name'])
+      @tools[payload['frameId']]&.delete(payload['toolId'] || payload['name'])
       tool
     end
     emit_event('toolsremoved', ToolsEvent.new(tools: removed))
   end
 
   private def handle_tool_invoked(event)
-    tool = @tools.dig(event['frameId'], event['toolName'])
+    tool = @tools.dig(event['frameId'], event['toolId'] || event['toolName'])
     return unless tool
 
     call = Puppeteer::WebMCPToolCall.new(event['invocationId'], tool, event['input'], logger: @logger)

@@ -173,17 +173,19 @@ class Puppeteer::Locator
 
   # @rbs mapper: String -- JS mapper function
   # @rbs return: Puppeteer::Locator -- Mapped locator
-  def map(mapper)
+  # @rbs *args: untyped -- Arguments after the located value
+  def map(mapper, *args)
     Puppeteer::MappedLocator.new(_clone, lambda { |handle, _options|
-      handle.evaluate_handle(mapper)
+      handle.evaluate_handle(mapper, *args)
     })
   end
 
   # @rbs predicate: String -- JS predicate function
   # @rbs return: Puppeteer::Locator -- Filtered locator
-  def filter(predicate)
+  # @rbs *args: untyped -- Arguments after the located value
+  def filter(predicate, *args)
     Puppeteer::FilteredLocator.new(_clone, lambda { |handle, options|
-      handle.frame.wait_for_function(predicate, args: [handle], timeout: @timeout)
+      handle.frame.wait_for_function(predicate, args: [handle, *args], timeout: options[:timeout]).dispose
       true
     })
   end
@@ -205,14 +207,15 @@ class Puppeteer::Locator
   # @rbs count: Integer? -- Number of clicks
   # @rbs offset: Hash[Symbol, Numeric]? -- Click offset
   # @rbs return: void -- No return value
-  def click(delay: nil, button: nil, count: nil, offset: nil)
+  # @rbs check_coverage: bool -- Check for an obscured click point
+  def click(delay: nil, button: nil, count: nil, offset: nil, check_coverage: true)
     perform_action('Locator.click',
       conditions: [
         method(:ensure_element_is_in_viewport_if_needed),
         method(:wait_for_stable_bounding_box_if_needed),
         method(:wait_for_enabled_if_needed),
       ]) do |handle, _options|
-      handle.click(delay: delay, button: button, count: count, offset: offset)
+      handle.click(delay: delay, button: button, count: count, offset: offset, check_coverage: check_coverage)
     end
   end
 
@@ -435,15 +438,29 @@ class Puppeteer::Locator
   end
 
   private def fill_element(handle, value, typing_threshold: 100)
-    input_type = handle.evaluate(<<~JAVASCRIPT)
-      el => {
+    input_type = handle.evaluate(<<~JAVASCRIPT, value)
+      (el, value) => {
         if (el instanceof HTMLSelectElement) {
+          if (![...el.options].some(option => option.value === value)) {
+            throw new Error(`Element has no option with the value "${value}".`);
+          }
           return 'select';
         }
         if (el instanceof HTMLTextAreaElement) {
+          if (el.readOnly) throw new Error('Element is read-only.');
           return 'typeable-input';
         }
         if (el instanceof HTMLInputElement) {
+          if (el.readOnly && ['text','search','url','tel','email','password','number',
+                              'date','month','week','time','datetime-local'].includes(el.type)) {
+            throw new Error('Element is read-only.');
+          }
+          if (!['checkbox', 'radio', 'file'].includes(el.type) && String(value) !== '') {
+            const probe = document.createElement('input');
+            probe.type = el.type;
+            probe.value = String(value);
+            if (!probe.value) throw new Error(`Element did not accept the value "${value}".`);
+          }
           switch (el.type) {
             case 'checkbox':
             case 'radio':

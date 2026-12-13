@@ -1,3 +1,5 @@
+# rbs_inline: enabled
+
 # https://github.com/puppeteer/puppeteer/blob/master/lib/Target.js
 class Puppeteer::Target
   class TargetInfo
@@ -96,6 +98,10 @@ class Puppeteer::Target
     target_id ? target_id.hash : super
   end
 
+  def adopt_page(page)
+    @page = page
+  end
+
   def closed_callback
     @is_closed_promise.resolve(true) unless @is_closed_promise.resolved?
   end
@@ -112,12 +118,13 @@ class Puppeteer::Target
     unless success
       raise InitializeFailure.new('Failed to create target for page')
     end
+    return true unless type == 'page' && !subtype
     opener_page = opener&.page
-    if opener_page.nil? || type != 'page'
+    if opener_page.nil?
       return true
     end
-    #      if (!openerPage.listenerCount(PageEmittedEvents::Popup))
-    #        return true;
+    return true if opener_page.listener_count(PageEmittedEvents::Popup).zero?
+
     popup_page = page
     opener_page.emit_event(PageEmittedEvents::Popup, popup_page)
 
@@ -129,7 +136,45 @@ class Puppeteer::Target
   end
 
   def exposed?
-    raw_type != 'tab' && !@target_info.subtype
+    true
+  end
+
+  # @rbs return: String? -- Protocol target subtype
+  def subtype
+    @target_info.subtype
+  end
+
+  # @rbs return: bool -- Whether Chrome discarded this tab
+  def unloaded?
+    raw_type == 'tab' && subtype == 'unloaded'
+  end
+
+  # @rbs return: Puppeteer::Target? -- Target through which this target was attached
+  def parent
+    @session&.parent_session&.target
+  end
+
+  def primary_child
+    @child_targets.find { |child| !child.subtype }
+  end
+
+  # @rbs return: void -- Close the target and await its destruction
+  def close
+    raise Puppeteer::Error.new('The target of a frame does not support closing') if raw_type == 'iframe'
+    return if @is_closed_promise.resolved?
+    return @closing.wait if @closing
+
+    @closing = Async::Promise.new
+    begin
+      @target_manager.close_target(self, @worker&.client)
+      @is_closed_promise.wait
+      @closing.resolve(nil)
+    rescue => error
+      @closing.reject(error)
+      raise
+    ensure
+      @closing = nil
+    end
   end
 
   # @return [CDPSession|nil]
@@ -148,23 +193,43 @@ class Puppeteer::Target
   end
 
   def page
+    return nil if subtype == 'prerender'
+    return primary_child&.page if raw_type == 'tab'
+    return @creating_page.wait if @creating_page
+
     if @is_page_target_callback.call(@target_info) && @page.nil?
-      client = @session || @session_factory.call(true)
-      client.wait_for_ready if client.respond_to?(:wait_for_ready)
-      @page = Puppeteer::Page.create(
-        client,
-        self,
-        @ignore_https_errors,
-        @default_viewport,
-        network_enabled: @network_enabled,
-        logger: @logger,
-      )
+      @creating_page = Async::Promise.new
+      begin
+        client = @session || @session_factory.call(true)
+        client.wait_for_ready if client.respond_to?(:wait_for_ready)
+        @page = Puppeteer::Page.create(
+          client,
+          self,
+          @ignore_https_errors,
+          @default_viewport,
+          network_enabled: @network_enabled,
+          logger: @logger,
+        )
+        @creating_page.resolve(@page)
+      rescue => error
+        @creating_page.reject(error)
+        raise
+      ensure
+        @creating_page = nil
+      end
     end
     @page
   end
 
   # @return [Puppeteer::Page]
   def as_page
+    if raw_type == 'tab'
+      child = primary_child
+      raise Puppeteer::Error.new('The tab target has no page.') unless child
+      return child.as_page
+    end
+    raise Puppeteer::Error.new('Cannot create a page for a prerender target.') if subtype == 'prerender'
+    return page if @is_page_target_callback.call(@target_info)
     return @page if @page
     return @as_page if @as_page
 
@@ -183,6 +248,9 @@ class Puppeteer::Target
   # @return [Puppeteer::CdpWebWorker|nil]
   def worker
     return nil unless ['service_worker', 'shared_worker'].include?(@target_info.type)
+    if @closing || @is_closed_promise.resolved?
+      raise Puppeteer::TargetCloseError.new(method: 'Target.attachToTarget', error_message: 'Target closed')
+    end
     cached_worker = @worker
     if cached_worker
       cached_client = cached_worker.client
@@ -196,7 +264,7 @@ class Puppeteer::Target
 
     client =
       if @target_info.type == 'service_worker'
-        @session_factory.call(false)
+        @session || @session_factory.call(false)
       else
         @session || @session_factory.call(false)
       end
@@ -219,6 +287,12 @@ class Puppeteer::Target
       logger: @logger,
     )
     @worker = worker
+    %w[console request requestservedfromcache response requestfinished requestfailed].each do |name|
+      worker.on(name) do |event|
+        browser_context.emit_event(name, event)
+        browser.emit_event(name, event)
+      end
+    end
     client.wait_for_ready if client.respond_to?(:wait_for_ready)
     worker
   end
