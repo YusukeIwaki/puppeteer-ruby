@@ -13,8 +13,6 @@ class Puppeteer::BrowserContext
     @browser = browser
     @id = context_id
     @closed = false
-    @screenshot_semaphore = nil
-    @screenshot_operations_count = 0
   end
 
   attr_reader :id
@@ -69,22 +67,11 @@ class Puppeteer::BrowserContext
   end
 
   def start_screenshot
-    semaphore = @screenshot_semaphore || Async::Semaphore.new(1)
-    @screenshot_semaphore = semaphore
-    @screenshot_operations_count += 1
-    semaphore.acquire
-    ScreenshotGuard.new(semaphore, on_release: lambda {
-      @screenshot_operations_count -= 1
-      @screenshot_semaphore = nil if @screenshot_operations_count.zero?
-    })
+    @browser.screenshot_task_queue.acquire
   end
 
   def wait_for_screenshot_operations
-    semaphore = @screenshot_semaphore
-    return nil unless semaphore
-
-    semaphore.acquire
-    ScreenshotGuard.new(semaphore)
+    @browser.screenshot_task_queue.wait
   end
 
   # @param predicate [Proc(Puppeteer::Target -> Boolean)]
@@ -104,8 +91,13 @@ class Puppeteer::BrowserContext
   # @return {!Promise<!Array<!Puppeteer.Page>>}
   def pages(include_all: false)
     targets.select { |target|
-      target.type == 'page' ||
-        ((target.type == 'other' || include_all) && @browser.is_page_target_callback&.call(target.target_info))
+      next false if target.parent&.type == 'tab'
+
+      content = target.type == 'tab' ? target.primary_child : target
+      next false unless content
+
+      content.type == 'page' ||
+        ((content.type == 'other' || include_all) && @browser.is_page_target_callback&.call(content.target_info))
     }.map(&:page).compact
   end
 
@@ -280,13 +272,14 @@ class Puppeteer::BrowserContext
         next false unless filter_name == cookie['name']
 
         filter_domain = hash_value(filter, 'domain')
-        next true if filter_domain && filter_domain == cookie['domain']
+        next false if filter_domain && filter_domain != cookie['domain']
 
         filter_path = hash_value(filter, 'path')
-        next true if filter_path && filter_path == cookie['path']
+        next false if filter_path && filter_path != cookie['path']
 
         filter_partition_key = hash_value(filter, 'partitionKey', 'partition_key')
-        if filter_partition_key && cookie['partitionKey']
+        if filter_partition_key
+          next false unless cookie['partitionKey']
           if cookie['partitionKey'].is_a?(String)
             raise Puppeteer::Error.new('Unexpected string partition key')
           end
@@ -299,14 +292,19 @@ class Puppeteer::BrowserContext
               hash_value(filter_partition_key, 'sourceOrigin', 'source_origin')
             end
 
-          next true if filter_partition_source_origin == cookie_partition_source_origin
+          next false unless filter_partition_source_origin == cookie_partition_source_origin
+          unless filter_partition_key.is_a?(String)
+            ancestor = hash_value(filter_partition_key, 'hasCrossSiteAncestor', 'has_cross_site_ancestor')
+            actual = hash_value(cookie['partitionKey'], 'hasCrossSiteAncestor', 'has_cross_site_ancestor')
+            next false unless ancestor.nil? || ancestor == actual
+          end
         end
 
         filter_url = hash_value(filter, 'url')
         if filter_url
           url = URI.parse(filter_url)
           url_path = url.path.to_s.empty? ? '/' : url.path
-          next true if url.hostname == cookie['domain'] && url_path == cookie['path']
+          next false unless url.hostname == cookie['domain'] && url_path == cookie['path']
         end
 
         true

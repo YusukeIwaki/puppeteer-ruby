@@ -33,6 +33,7 @@ class Puppeteer::NetworkManager
     end
 
     def network_condition=(network_condition)
+      @offline = network_condition&.offline || false
       if network_condition
         @upload = network_condition.upload
         @download = network_condition.download
@@ -63,7 +64,8 @@ class Puppeteer::NetworkManager
     end
 
     private def update_network_conditions
-      @sender.call('Network.emulateNetworkConditions', params)
+      @sender.call('Network.overrideNetworkState', params)
+      @sender.call('Network.emulateNetworkConditionsByRule', matchedNetworkConditions: [params.merge(urlPattern: '')])
     end
   end
 
@@ -95,6 +97,8 @@ class Puppeteer::NetworkManager
     @network_enabled = network_enabled
     @network_event_manager = Puppeteer::NetworkEventManager.new
     @clients = Set.new
+    @workers = {}
+    @early_failures = {}
     @initialized = false
 
     @extra_http_headers = {}
@@ -119,7 +123,8 @@ class Puppeteer::NetworkManager
     @initialized = true
   end
 
-  def add_client(client)
+  def add_client(client, worker: nil)
+    @workers[client] = worker if worker
     return unless @network_enabled
     return if @clients.include?(client)
 
@@ -230,7 +235,9 @@ class Puppeteer::NetworkManager
     apply_protocol_cache_disabled(client)
     apply_protocol_request_interception(client)
     if @internal_network_condition.active?
-      safe_send_message(client, 'Network.emulateNetworkConditions', @internal_network_condition.params)
+      params = @internal_network_condition.params
+      safe_send_message(client, 'Network.overrideNetworkState', params)
+      safe_send_message(client, 'Network.emulateNetworkConditionsByRule', matchedNetworkConditions: [params.merge(urlPattern: '')])
     end
   rescue => err
     raise unless ignore_client_error?(err)
@@ -249,6 +256,7 @@ class Puppeteer::NetworkManager
 
   # @param {!Object<string, string>} extraHTTPHeaders
   def extra_http_headers=(headers)
+    Puppeteer::HTTPRequest.validate_headers(headers)
     new_extra_http_headers = {}
     headers.each do |key, value|
       unless value.is_a?(String)
@@ -320,9 +328,38 @@ class Puppeteer::NetworkManager
     update_protocol_request_interception
   end
 
+  NETWORK_EVENTS = {
+    NetworkManagerEmittedEvents::Request => 'request',
+    NetworkManagerEmittedEvents::Response => 'response',
+    NetworkManagerEmittedEvents::RequestFailed => 'requestfailed',
+    NetworkManagerEmittedEvents::RequestFinished => 'requestfinished',
+    NetworkManagerEmittedEvents::RequestServedFromCache => 'requestservedfromcache',
+  }.freeze
+
+  private def emit_network_event(name, event)
+    request = event.is_a?(Puppeteer::HTTPResponse) ? event.request : event
+    request&.worker&.emit_event(NETWORK_EVENTS.fetch(name), event)
+    emit_event(name, event)
+    if name == NetworkManagerEmittedEvents::Request
+      id = request.internal.request_id
+      if (failure = @early_failures.delete(id))
+        emit_loading_failed(failure, network_request_id: id, client: request.client)
+      end
+    end
+  end
+
   private def setup_listeners(client)
     client.add_event_listener(CDPSessionEmittedEvents::Disconnected) do
       @clients.delete(client)
+      worker = @workers.delete(client)
+      if worker && !@client.connection&.closed?
+        @network_event_manager.requests_for_worker(worker).each do |request|
+          request.internal.failure_text = 'net::ERR_ABORTED'
+          request.response&.internal&.body_loaded_promise&.resolve(nil)
+          forget_request(request, true)
+          emit_network_event(NetworkManagerEmittedEvents::RequestFailed, request)
+        end
+      end
     end
 
     client.on_event('Fetch.requestPaused') do |event|
@@ -392,7 +429,7 @@ class Puppeteer::NetworkManager
       event_url += url_fragment if url_fragment
     end
     existing_request = @network_event_manager.get_request(network_request_id)
-    if existing_request &&
+    if existing_request && !event['redirectResponse'] &&
        existing_request.url == event_url &&
        existing_request.method == event.dig('request', 'method')
 
@@ -410,7 +447,7 @@ class Puppeteer::NetworkManager
       if_present(@network_event_manager.get_request_paused(network_request_id)) do |request_paused_event|
         fetch_request_id = request_paused_event['requestId']
         patch_request_event_headers(event, request_paused_event)
-        dispatch_intercepted_request(event, fetch_request_id, client: client)
+        dispatch_intercepted_request(event, fetch_request_id, client: request_paused_event.fetch(:client, client))
         @network_event_manager.forget_request_paused(network_request_id)
       end
 
@@ -465,6 +502,16 @@ class Puppeteer::NetworkManager
 
     request_will_be_sent_event = @network_event_manager.get_request_will_be_sent(network_request_id)
 
+    unless request_will_be_sent_event
+      existing = @network_event_manager.get_request(network_request_id)
+      begin
+        return if existing&.internal&.restart(event, client, replay: @user_request_interception_enabled)
+      rescue Puppeteer::Connection::ProtocolError, Puppeteer::TargetCloseError => error
+        log_error(error)
+        return
+      end
+    end
+
     # redirect requests have the same `requestId`
     if request_will_be_sent_event &&
        (request_will_be_sent_event['request']['url'] != event['request']['url'] ||
@@ -484,7 +531,7 @@ class Puppeteer::NetworkManager
         request_event = build_request_event_from_paused(event, request_id)
         handle_request_from_paused(request_event, fetch_request_id, [], client: client)
       else
-        @network_event_manager.store_request_paused(network_request_id, event)
+        @network_event_manager.store_request_paused(network_request_id, event.merge(client: client))
       end
     end
   end
@@ -512,9 +559,10 @@ class Puppeteer::NetworkManager
   end
 
   private def handle_request_without_network_instrumentation(event, client)
-    frame = if_present(event['frameId']) { |frame_id| @frame_manager.frame(frame_id) }
+    frame = @workers[client] ? nil : @frame_manager&.frame(event['frameId'])
     request = Puppeteer::HTTPRequest.new(client, frame, event['requestId'], @user_request_interception_enabled, event, [], logger: @logger)
-    emit_event(NetworkManagerEmittedEvents::Request, request)
+    request.internal.worker = @workers[client]
+    emit_network_event(NetworkManagerEmittedEvents::Request, request)
     begin
       with_interception_lock { request.finalize_interceptions }
     rescue => err
@@ -561,13 +609,14 @@ class Puppeteer::NetworkManager
 
   private def handle_request_from_paused(event, fetch_request_id, redirect_chain, client:)
     network_request_id = event['requestId']
-    frame = if_present(event['frameId']) { |frame_id| @frame_manager.frame(frame_id) }
+    frame = @workers[client] ? nil : @frame_manager&.frame(event['frameId'])
     request = Puppeteer::HTTPRequest.new(client, frame, fetch_request_id, @user_request_interception_enabled, event, redirect_chain, logger: @logger)
     if_present(@network_event_manager.request_extra_info(network_request_id).shift) do |extra_info|
       request.update_headers(extra_info['headers'])
     end
     @network_event_manager.store_request(network_request_id, request)
-    emit_event(NetworkManagerEmittedEvents::Request, request)
+    request.internal.worker = @workers[client]
+    emit_network_event(NetworkManagerEmittedEvents::Request, request)
     begin
       with_interception_lock { request.finalize_interceptions }
     rescue => err
@@ -577,6 +626,7 @@ class Puppeteer::NetworkManager
 
   private def handle_request(event, fetch_request_id, from_memory_cache: false, client:)
     network_request_id = event['requestId']
+    @network_event_manager.forget_request_will_be_sent(network_request_id)
     redirect_chain = []
     if event['redirectResponse']
       # We want to emit a response and requestfinished for the
@@ -609,14 +659,15 @@ class Puppeteer::NetworkManager
         end
       end
     end
-    frame = if_present(event['frameId']) { |frame_id| @frame_manager.frame(frame_id) }
+    frame = @workers[client] ? nil : @frame_manager&.frame(event['frameId'])
     request = Puppeteer::HTTPRequest.new(client, frame, fetch_request_id, @user_request_interception_enabled, event, redirect_chain, logger: @logger)
     if_present(@network_event_manager.request_extra_info(network_request_id).shift) do |extra_info|
       request.update_headers(extra_info['headers'])
     end
     request.internal.from_memory_cache = from_memory_cache
     @network_event_manager.store_request(network_request_id, request)
-    emit_event(NetworkManagerEmittedEvents::Request, request)
+    request.internal.worker = @workers[client]
+    emit_network_event(NetworkManagerEmittedEvents::Request, request)
     begin
       with_interception_lock { request.finalize_interceptions }
     rescue => err
@@ -638,7 +689,7 @@ class Puppeteer::NetworkManager
       log_error(Puppeteer::Error.new("Request #{event['requestId']} was served from cache but we could not find the corresponding request object"))
       return
     end
-    emit_event(NetworkManagerEmittedEvents::RequestServedFromCache, request)
+    emit_network_event(NetworkManagerEmittedEvents::RequestServedFromCache, request)
   end
 
   # @param request [Puppeteer::HTTPRequest]
@@ -649,8 +700,8 @@ class Puppeteer::NetworkManager
     request.internal.redirect_chain << request
     response.internal.body_loaded_promise.reject(Puppeteer::HTTPResponse::Redirected.new)
     forget_request(request, false)
-    emit_event(NetworkManagerEmittedEvents::Response, response)
-    emit_event(NetworkManagerEmittedEvents::RequestFinished, request)
+    emit_network_event(NetworkManagerEmittedEvents::Response, response)
+    emit_network_event(NetworkManagerEmittedEvents::RequestFinished, request)
   end
 
   private def emit_response_event(response_received_event, extra_info, network_request_id:)
@@ -670,7 +721,7 @@ class Puppeteer::NetworkManager
 
     response = Puppeteer::HTTPResponse.new(request.client, request, response_received_event['response'], extra_info)
     request.internal.response = response
-    emit_event(NetworkManagerEmittedEvents::Response, response)
+    emit_network_event(NetworkManagerEmittedEvents::Response, response)
   end
 
   private def adopt_cdp_session_if_needed(client, request)
@@ -763,15 +814,21 @@ class Puppeteer::NetworkManager
     # Under certain conditions we never get the Network.responseReceived
     # event from protocol. @see https://crbug.com/883475
     if_present(request.response) do |response|
-      response.internal.body_loaded_promise.resolve(nil)
+      response.internal.finish(event['encodedDataLength'])
     end
 
     forget_request(request, true)
-    emit_event(NetworkManagerEmittedEvents::RequestFinished, request)
+    emit_network_event(NetworkManagerEmittedEvents::RequestFinished, request)
   end
 
   private def handle_loading_failed(event, client)
     network_request_id = event['requestId']
+    if @user_request_interception_enabled && !@network_event_manager.get_request(network_request_id) &&
+       @network_event_manager.get_request_will_be_sent(network_request_id)
+
+      @early_failures[network_request_id] = event
+      return
+    end
     # If the response event for this request is still waiting on a
     # corresponding ExtraInfo event, then wait to emit this event too.
     queued_events = @network_event_manager.get_queued_event_group(network_request_id)
@@ -790,12 +847,12 @@ class Puppeteer::NetworkManager
 
     adopt_cdp_session_if_needed(client, request)
 
-    request.internal.failure_text = event['errorText']
+    request.internal.failure_text = event['errorText'].to_s.empty? ? event['blockedReason'] : event['errorText']
     if_present(request.response) do |response|
       response.internal.body_loaded_promise.resolve(nil)
     end
     forget_request(request, true)
-    emit_event(NetworkManagerEmittedEvents::RequestFailed, request)
+    emit_network_event(NetworkManagerEmittedEvents::RequestFailed, request)
   end
 
   # Forwards errors to the custom error logger (when configured) while

@@ -57,7 +57,8 @@ module Puppeteer::Launcher
 
       user_data_dir = chrome_arguments.find { |arg| arg.start_with?('--user-data-dir') }
       if user_data_dir
-        user_data_dir = user_data_dir.split('=').last
+        _, separator, user_data_dir = user_data_dir.partition('=')
+        raise ArgumentError.new('`--user-data-dir` is malformed') if separator.empty?
         unless File.exist?(user_data_dir)
           raise ArgumentError.new("Chrome user data dir not found at '#{user_data_dir}'")
         end
@@ -125,6 +126,9 @@ module Puppeteer::Launcher
         end
 
       begin
+        if @chrome_arg_options.enable_extensions.is_a?(Array)
+          @chrome_arg_options.enable_extensions.each { |path| browser.install_extension(File.expand_path(path)) }
+        end
         if @launch_options.wait_for_initial_page?
           browser.wait_for_target(
             predicate: ->(target) { target.type == 'page' },
@@ -258,16 +262,7 @@ module Puppeteer::Launcher
           end
         end
 
-        if chrome_arg_options.enable_extensions
-          if chrome_arg_options.enable_extensions.is_a?(Array) && !chrome_arg_options.enable_extensions.empty?
-            extension_paths = chrome_arg_options.enable_extensions.map do |path|
-              File.expand_path(path)
-            end
-            joined_paths = extension_paths.join(',')
-            chrome_arguments << "--disable-extensions-except=#{joined_paths}"
-            chrome_arguments << "--load-extension=#{joined_paths}"
-          end
-        else
+        unless chrome_arg_options.enable_extensions
           chrome_arguments << '--disable-extensions'
         end
 

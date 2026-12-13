@@ -86,6 +86,16 @@ RSpec.describe Puppeteer::Keyboard do
     end
   end
 
+  it 'should press the Space key' do
+    with_test_state do |page:, server:, **|
+      page.goto("#{server.prefix}/input/textarea.html")
+      textarea = page.query_selector('textarea')
+      textarea.press('Space')
+      expect(page.evaluate("() => document.querySelector('textarea').value")).to eq(' ')
+      textarea.dispose
+    end
+  end
+
   it 'ElementHandle.press should not support |text| option' do
     with_test_state do |page:, server:, **|
       page.goto("#{server.prefix}/input/textarea.html")
@@ -281,6 +291,39 @@ RSpec.describe Puppeteer::Keyboard do
     end
   end
 
+  it 'should type upper case letters while Shift is held' do
+    with_test_state do |page:, server:, **|
+      page.goto("#{server.prefix}/input/textarea.html")
+      page.focus('textarea')
+      page.keyboard.down('Shift')
+      page.keyboard.press('a')
+      page.keyboard.type_text('bc')
+      page.keyboard.up('Shift')
+      page.keyboard.type_text('d')
+      expect(page.eval_on_selector('textarea', 'textarea => textarea.value')).to eq('ABCd')
+    end
+  end
+
+  it 'should send the Enter code for Enter' do
+    with_test_state do |page:, server:, **|
+      page.goto("#{server.prefix}/input/textarea.html")
+      page.evaluate(<<~JS)
+        () => {
+          globalThis.codes = [];
+          window.addEventListener('keydown', e => globalThis.codes.push(e.code + ' ' + e.location), true);
+        }
+      JS
+      textarea = page.query_selector('textarea')
+      textarea.press('Enter')
+      textarea.type_text("\n")
+      textarea.press('NumpadEnter')
+      codes = page.evaluate('() => globalThis.codes')
+      expect(codes.first(2)).to eq(['Enter 0', 'Enter 0'])
+      expect(codes[2]).to match(/^NumpadEnter /)
+      textarea.dispose
+    end
+  end
+
   it 'should not type canceled events' do
     with_test_state do |page:, server:, **|
       page.goto("#{server.prefix}/input/textarea.html")
@@ -345,6 +388,35 @@ RSpec.describe Puppeteer::Keyboard do
       () => {
         window.addEventListener(
           'keydown',
+          (event) => (globalThis.keyLocation = event.location),
+          true
+        );
+      }
+      JAVASCRIPT
+
+      textarea = page.query_selector('textarea')
+
+      textarea.press('Digit5')
+      expect(page.evaluate('keyLocation')).to eq(0)
+
+      textarea.press('ControlLeft')
+      expect(page.evaluate('keyLocation')).to eq(1)
+
+      textarea.press('ControlRight')
+      expect(page.evaluate('keyLocation')).to eq(2)
+
+      textarea.press('NumpadSubtract')
+      expect(page.evaluate('keyLocation')).to eq(3)
+    end
+  end
+
+  it 'should specify location on keyup' do
+    with_test_state do |page:, server:, **|
+      page.goto("#{server.prefix}/input/textarea.html")
+      page.evaluate(<<~JAVASCRIPT)
+      () => {
+        window.addEventListener(
+          'keyup',
           (event) => (globalThis.keyLocation = event.location),
           true
         );

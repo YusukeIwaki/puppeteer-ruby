@@ -341,8 +341,10 @@ class Puppeteer::Frame
   # @rbs button: String? -- Mouse button
   # @rbs count: Integer? -- Number of clicks to perform
   # @rbs return: void -- No return value
-  def click(selector, delay: nil, button: nil, count: nil)
-    @puppeteer_world.click(selector, delay: delay, button: button, count: count)
+  # @rbs offset: Hash[Symbol, Numeric]? -- Click offset
+  # @rbs check_coverage: bool -- Check for an obscured click point
+  def click(selector, delay: nil, button: nil, count: nil, offset: nil, check_coverage: true)
+    @puppeteer_world.click(selector, delay: delay, button: button, count: count, offset: offset, check_coverage: check_coverage)
   end
 
   define_async_method :async_click

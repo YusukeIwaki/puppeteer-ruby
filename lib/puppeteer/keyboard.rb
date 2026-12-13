@@ -80,6 +80,8 @@ class Puppeteer::Keyboard
     end
     if shift && definition.shift_key
       description[:key] = definition.shift_key
+    elsif shift && description[:key].length == 1
+      description[:key] = description[:key].upcase
     end
 
     description[:key_code] = definition.key_code || 0
@@ -128,6 +130,7 @@ class Puppeteer::Keyboard
       windowsVirtualKeyCode: description.key_code,
       code: description.code,
       location: description.location,
+      isKeypad: description.location == 3,
     )
   end
 

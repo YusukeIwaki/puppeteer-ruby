@@ -3,13 +3,14 @@ require 'singleton'
 class Puppeteer::QueryHandlerManager
   include Singleton
 
-  DEFAULT_QUERY_HANDLER_NAMES = %i[aria xpath text].freeze
+  DEFAULT_QUERY_HANDLER_NAMES = %i[aria xpath text text-normalized].freeze
 
   def query_handlers
     @query_handlers ||= {
       aria: Puppeteer::AriaQueryHandler.new,
       xpath: xpath_handler,
       text: text_query_handler,
+      'text-normalized': text_query_handler(normalized: true),
     }
   end
 
@@ -82,7 +83,7 @@ class Puppeteer::QueryHandlerManager
     )
   end
 
-  private def text_query_handler
+  private def text_query_handler(normalized: false)
     text_content_js = <<~JAVASCRIPT
     const TRIVIAL_VALUE_INPUT_TYPES = new Set(['checkbox', 'image', 'radio']);
 
@@ -170,65 +171,31 @@ class Puppeteer::QueryHandlerManager
     };
     JAVASCRIPT
 
-    @text_query_handler ||= Puppeteer::CustomQueryHandler.new(
-      query_one: <<~JAVASCRIPT,
+    query = <<~JAVASCRIPT
       (element, selector) => {
         #{text_content_js}
-
-        const search = (root) => {
+        const normalize = text => #{normalized} ? text.replace(/[\\t\\n\\f\\r ]+/g, ' ') : text;
+        const needle = normalize(selector);
+        const search = root => {
+          const results = [];
           for (const node of root.childNodes) {
-            if (node instanceof Element) {
-              let matchedNode;
-              if (node.shadowRoot) {
-                matchedNode = search(node.shadowRoot);
-              } else {
-                matchedNode = search(node);
-              }
-              if (matchedNode) {
-                return matchedNode;
-              }
+            if (node instanceof Element && isSuitableNodeForTextMatching(node)) {
+              results.push(...search(node));
             }
           }
-          const textContent = createTextContent(root);
-          if (textContent.full.includes(selector)) {
-            return root;
+          if (root.shadowRoot) results.push(...search(root.shadowRoot));
+          if (!results.length && root instanceof Element && isSuitableNodeForTextMatching(root) &&
+              normalize(createTextContent(root).full).includes(needle)) {
+            results.push(root);
           }
-          return null;
+          return results;
         };
         return search(element);
       }
-      JAVASCRIPT
-
-      query_all: <<~JAVASCRIPT,
-      (element, selector) => {
-        #{text_content_js}
-
-        const search = (root) => {
-          let results = [];
-          for (const node of root.childNodes) {
-            if (node instanceof Element) {
-              let matchedNodes;
-              if (node.shadowRoot) {
-                matchedNodes = search(node.shadowRoot);
-              } else {
-                matchedNodes = search(node);
-              }
-              results = results.concat(matchedNodes);
-            }
-          }
-          if (results.length > 0) {
-            return results;
-          }
-
-          const textContent = createTextContent(root);
-          if (textContent.full.includes(selector)) {
-            return [root];
-          }
-          return [];
-        };
-        return search(element);
-      }
-      JAVASCRIPT
+    JAVASCRIPT
+    Puppeteer::CustomQueryHandler.new(
+      query_one: "(element, selector) => (#{query})(element, selector)[0] ?? null",
+      query_all: query,
     )
   end
 
@@ -284,7 +251,7 @@ class Puppeteer::QueryHandlerManager
           polling = has_pseudo_classes ? 'raf' : 'mutation'
           query_handler = default_handler
         else
-          polling = has_aria ? 'raf' : 'mutation'
+          polling = has_aria || has_pseudo_classes ? 'raf' : 'mutation'
           query_handler = p_query_handler
         end
       rescue StandardError

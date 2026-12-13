@@ -18,6 +18,11 @@ class Puppeteer::HTTPResponse
       @response = response
     end
 
+    def finish(length)
+      @response.instance_variable_set(:@encoded_data_length, length) if length && length >= 0
+      body_loaded_promise.resolve(nil)
+    end
+
     def body_loaded_promise
       @response.instance_variable_get(:@body_loaded_promise)
     end
@@ -38,6 +43,7 @@ class Puppeteer::HTTPResponse
   def initialize(client, request, response_payload, extra_info)
     @client = client
     @request = request
+    @encoded_data_length = [response_payload['encodedDataLength'] || 0, 0].max
 
     @body_loaded_promise = Async::Promise.new
     @remote_address = RemoteAddress.new(
@@ -65,7 +71,7 @@ class Puppeteer::HTTPResponse
     @internal = InternalAccessor.new(self)
   end
 
-  attr_reader :internal
+  attr_reader :internal, :encoded_data_length
 
   attr_reader :remote_address, :url, :status, :status_text, :headers, :security_details, :request, :timing
 
@@ -104,6 +110,57 @@ class Puppeteer::HTTPResponse
   # @return [Boolean]
   def ok?
     @status == 0 || (@status >= 200 && @status <= 299)
+  end
+
+  # A named class keeps synchronous consumers on the browser reactor.
+  class BodyStream < Enumerator #[String, void]
+  end
+
+  # @rbs return: Enumerator[String, void] -- Binary chunks, with cleanup on early exit
+  def stream
+    BodyStream.new do |out|
+      if @body_loaded_promise.resolved?
+        out << buffer.b
+      else
+        stream_chunks(out)
+      end
+    end
+  end
+
+  private def stream_chunks(out)
+    client = @request.client
+    id = @request.internal.request_id
+    queue = Async::Queue.new
+    listeners = []
+    begin
+      listeners << client.add_event_listener('Network.dataReceived') do |event|
+        queue.enqueue(Base64.decode64(event['data'])) if event['requestId'] == id && event['data']
+      end
+      listeners << client.add_event_listener('Network.loadingFinished') do |event|
+        queue.close if event['requestId'] == id
+      end
+      listeners << client.add_event_listener('Network.loadingFailed') do |event|
+        queue.enqueue(Puppeteer::Error.new(event['errorText'])) if event['requestId'] == id
+      end
+      listeners << client.add_event_listener(CDPSessionEmittedEvents::Disconnected) do
+        queue.enqueue(Puppeteer::Error.new('Session closed')) unless queue.closed?
+      end
+      begin
+        result = client.send_message('Network.streamResourceContent', requestId: id)
+      rescue Puppeteer::Connection::ProtocolError => error
+        raise unless error.message.include?('already finished loading')
+        out << buffer.b
+        return
+      end
+      buffered = result['bufferedData']
+      out << Base64.decode64(buffered) unless buffered.to_s.empty?
+      while (chunk = queue.dequeue)
+        raise chunk if chunk.is_a?(Exception)
+        out << chunk
+      end
+    ensure
+      client.remove_event_listener(*listeners)
+    end
   end
 
   # @rbs return: String -- Response body as binary string

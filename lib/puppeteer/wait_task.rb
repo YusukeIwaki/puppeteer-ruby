@@ -83,14 +83,19 @@ class Puppeteer::WaitTask
       end
       return if @terminated || run_count != @run_count
 
-      @poller_handle = context.evaluate_handle(
+      poller = context.evaluate_handle(
         WAIT_FOR_PREDICATE_PAGE_FUNCTION,
         @root,
         @predicate_body,
         @polling,
         *@args,
       )
-      success = @poller_handle.evaluate_handle('poller => poller.result()')
+      if @terminated || run_count != @run_count
+        dispose_poller(poller)
+        return
+      end
+      @poller_handle = poller
+      success = poller.evaluate_handle('poller => poller.result()')
     rescue => err
       error = err
     end
@@ -126,8 +131,10 @@ class Puppeteer::WaitTask
   private def reset_poller
     poller = @poller_handle
     @poller_handle = nil
-    return unless poller
+    dispose_poller(poller) if poller
+  end
 
+  private def dispose_poller(poller)
     return if @dom_world.respond_to?(:detached?) && @dom_world.detached?
 
     begin

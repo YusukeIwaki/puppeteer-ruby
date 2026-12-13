@@ -28,12 +28,12 @@ RSpec.describe Puppeteer::Page::PDFOptions do
 
     context 'value is number with unit' do
       let(:value) { "10cm" }
-      it { is_expected.to eq(10 * 37.8 / 96.0) }
+      it { is_expected.to eq(10 * (96.0 / 2.54) / 96.0) }
     end
 
     context 'value is decimal with unit' do
       let(:value) { "10.5cm" }
-      it { is_expected.to eq(10.5 * 37.8 / 96.0) }
+      it { is_expected.to eq(10.5 * (96.0 / 2.54) / 96.0) }
     end
   end
 end

@@ -142,7 +142,7 @@ class Puppeteer::ElementHandle < Puppeteer::JSHandle
   # @rbs tag_name: String -- Tag name to assert
   # @rbs return: Puppeteer::ElementHandle -- Element handle
   def to_element(tag_name)
-    unless evaluate('(node, tagName) => node.nodeName === tagName.toUpperCase()', tag_name)
+    unless evaluate('(node, tagName) => node.nodeName.toLowerCase() === tagName.toLowerCase()', tag_name)
       raise ArgumentError.new("Element is not a(n) `#{tag_name}` element")
     end
     self
@@ -175,7 +175,7 @@ class Puppeteer::ElementHandle < Puppeteer::JSHandle
       (node, visible) => {
         if (!node) return visible === false;
         const element =
-          node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+          node.nodeType === Node.TEXT_NODE ? (node.parentElement ?? node.parentNode?.host ?? null) : node;
         if (!element) return visible === false;
         const style = window.getComputedStyle(element);
         const rect = element.getBoundingClientRect();
@@ -379,13 +379,44 @@ class Puppeteer::ElementHandle < Puppeteer::JSHandle
   # @rbs count: Integer? -- Number of clicks to perform
   # @rbs offset: Puppeteer::ElementHandle::Offset | Hash[Symbol, Numeric] | nil -- Click offset
   # @rbs return: void -- No return value
-  def click(delay: nil, button: nil, count: nil, offset: nil)
+  # @rbs check_coverage: bool -- Check for an obscured click point
+  def click(delay: nil, button: nil, count: nil, offset: nil, check_coverage: true)
     scroll_into_view_if_needed
     point = clickable_point(offset)
+    if check_coverage && !@frame.parent_frame && covering_element(point)
+      evaluate("element => element.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'})")
+      point = clickable_point(offset)
+      covered_by = covering_element(point)
+      raise Puppeteer::Error.new("Node is covered by #{covered_by} at the click point") if covered_by
+    end
     @page.mouse.click(point.x, point.y, delay: delay, button: button, count: count)
   end
 
   define_async_method :async_click
+
+  # @rbs point: Point -- Click position in the main frame
+  # @rbs return: String? -- Description of the covering element
+  private def covering_element(point)
+    evaluate(<<~JAVASCRIPT, point.x, point.y)
+      (element, x, y) => {
+        const root = element.getRootNode();
+        const top = root.elementFromPoint?.(x, y);
+        if (!top) return null;
+        const contains = (ancestor, node) => {
+          for (let current = node; current; current = current.assignedSlot ?? current.parentNode ?? current.host) {
+            if (current === ancestor) return true;
+          }
+          // Slots in closed shadow roots are invisible through assignedSlot.
+          return Array.from(ancestor.querySelectorAll('slot')).some(slot =>
+            slot.assignedNodes({flatten: true}).includes(node));
+        };
+        if (contains(element, top) || contains(top, element)) return null;
+        if (element.closest('label')?.control === top) return null;
+        if (element.labels instanceof NodeList && [...element.labels].some(label => label.contains(top))) return null;
+        return '<' + top.localName + (top.id ? '#' + top.id : '') + '>';
+      }
+    JAVASCRIPT
+  end
 
   # @rbs return: Puppeteer::TouchHandle -- Touch handle
   def touch_start

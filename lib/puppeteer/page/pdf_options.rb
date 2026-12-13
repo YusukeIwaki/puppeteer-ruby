@@ -58,8 +58,9 @@ class Puppeteer::Page
     UNIT_TO_PIXELS = {
       'px' => 1,
       'in' => 96,
-      'cm' => 37.8,
-      'mm' => 3.78,
+      'cm' => 96.0 / 2.54,
+      'mm' => 96.0 / 25.4,
+      'pt' => 96.0 / 72,
     }
 
     # @param parameter [String|Integer|nil]
@@ -70,7 +71,7 @@ class Puppeteer::Page
         if parameter.is_a?(Numeric)
           parameter
         elsif parameter.is_a?(String)
-          unit = parameter[-2..-1].downcase
+          unit = parameter[-2..-1].to_s.downcase
           value =
             if UNIT_TO_PIXELS.has_key?(unit)
               parameter[0...-2].to_f

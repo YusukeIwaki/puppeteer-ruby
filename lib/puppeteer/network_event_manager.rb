@@ -49,6 +49,10 @@ class Puppeteer::NetworkEventManager
     @queued_event_group_map = {}
   end
 
+  def requests_for_worker(worker)
+    @http_requests_map.values.select { |request| request.worker.equal?(worker) }
+  end
+
   def forget(network_request_id)
     @request_will_be_sent_map.delete(network_request_id)
     @request_paused_map.delete(network_request_id)

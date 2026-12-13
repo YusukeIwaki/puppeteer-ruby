@@ -28,9 +28,20 @@ class Puppeteer::Page
 
   private def handle_secondary_target: (untyped session) -> untyped
 
+  # @rbs return: Hash[Symbol, untyped]? -- Tab strip information if available
+  def tab_info: () -> Hash[Symbol, untyped]?
+
+  # @rbs clicks: bool? -- Show click indicators, nil resets the setting
+  # @rbs return: void -- Update all frame sessions
+  def visualize_input: (?clicks: bool?) -> void
+
   private def mark_closed: () -> untyped
 
   private def cleanup_page_listeners: () -> untyped
+
+  # A crash leaves the primary target attached. Prerender activation can
+  # detach it while the tab stays loaded. Only a discard satisfies both.
+  private def close_if_discarded: () -> untyped
 
   private def handle_detached_from_target: (untyped target) -> untyped
 
@@ -79,9 +90,9 @@ class Puppeteer::Page
   # @rbs return: Puppeteer::FileChooser -- File chooser handle
   def wait_for_file_chooser: (?timeout: Numeric?) -> Puppeteer::FileChooser
 
-  # @rbs geolocation: Puppeteer::Geolocation -- Geolocation override
+  # @rbs geolocation: Puppeteer::Geolocation? -- Geolocation override
   # @rbs return: void -- No return value
-  def geolocation=: (Puppeteer::Geolocation geolocation) -> void
+  def geolocation=: (Puppeteer::Geolocation? geolocation) -> void
 
   attr_reader javascript_enabled: untyped
 
@@ -299,7 +310,7 @@ class Puppeteer::Page
     attr_reader exception_details: untyped
   end
 
-  private def handle_exception: (untyped exception_details) -> untyped
+  private def handle_exception: (untyped exception_details, ?untyped remote) -> untyped
 
   private def handle_console_api: (untyped event) -> untyped
 
@@ -347,7 +358,9 @@ class Puppeteer::Page
   # preserving the traditional DEBUG output.
   private def log_error: (untyped error) -> untyped
 
-  private def add_console_message: (untyped type, untyped args, untyped stack_trace) -> untyped
+  private def forward_event: (untyped name, untyped event) -> untyped
+
+  private def add_console_message: (untyped type, untyped args, untyped stack_trace, ?frame: untyped, ?worker: untyped) -> untyped
 
   private def console_value_from_js_handle: (untyped handle) -> untyped
 
@@ -489,7 +502,7 @@ class Puppeteer::Page
   # @rbs return: void -- No return value
   def viewport=: (Puppeteer::Viewport? viewport) -> void
 
-  attr_reader viewport: untyped
+  def viewport: () -> untyped
 
   # Resizes the browser window of this page so that the content area
   # (excluding browser UI) has the specified width and height.
@@ -536,8 +549,9 @@ class Puppeteer::Page
   # @rbs max_height: Numeric? -- Maximum frame height in pixels
   # @rbs frame_rate: Numeric? -- Maximum frame rate in frames per second
   # @rbs fps: Numeric? -- Frame rate alias for frame_rate
+  # @rbs browser_window: bool -- Capture the whole browser window
   # @rbs return: Puppeteer::ScreenRecording -- Active recording
-  def record: (?path: String?, ?overwrite: bool, ?audio: bool?, ?max_width: Numeric?, ?max_height: Numeric?, ?frame_rate: Numeric?, ?fps: Numeric?) -> Puppeteer::ScreenRecording
+  def record: (?browser_window: bool, ?path: String?, ?overwrite: bool, ?audio: bool?, ?max_width: Numeric?, ?max_height: Numeric?, ?frame_rate: Numeric?, ?fps: Numeric?) -> Puppeteer::ScreenRecording
 
   # @rbs return: void -- Start a shared CDP screencast session
   def _start_screencast: () -> void
@@ -631,7 +645,9 @@ class Puppeteer::Page
   # @rbs button: String? -- Mouse button
   # @rbs count: Integer? -- Number of clicks to perform
   # @rbs return: void -- No return value
-  def click: (String selector, ?delay: Numeric?, ?button: String?, ?count: Integer?) -> void
+  # @rbs offset: Hash[Symbol, Numeric]? -- Click offset
+  # @rbs check_coverage: bool -- Check for an obscured click point
+  def click: (String selector, ?delay: Numeric?, ?button: String?, ?count: Integer?, ?offset: Hash[Symbol, Numeric]?, ?check_coverage: bool) -> void
 
   # @rbs selector: String -- CSS selector
   # @rbs return: void -- No return value

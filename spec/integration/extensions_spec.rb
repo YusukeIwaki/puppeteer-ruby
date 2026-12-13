@@ -30,7 +30,7 @@ RSpec.describe 'extensions' do
 
   it 'service_worker target type should be available' do
     with_extension_browser do |browser|
-      extension_id = browser.install_extension(simple_extension_path)
+      extension_id = browser.install_extension(simple_extension_path).id
       target = browser.wait_for_target(
         predicate: ->(candidate) { candidate.type == 'service_worker' },
       )
@@ -43,7 +43,7 @@ RSpec.describe 'extensions' do
 
   it 'can evaluate in the service worker' do
     with_extension_browser do |browser|
-      extension_id = browser.install_extension(simple_extension_path)
+      extension_id = browser.install_extension(simple_extension_path).id
       target = browser.wait_for_target(
         predicate: ->(candidate) { candidate.type == 'service_worker' },
       )
@@ -57,7 +57,7 @@ RSpec.describe 'extensions' do
 
   it 'should list extensions and their properties' do
     with_extension_browser do |browser|
-      extension_id = browser.install_extension(simple_extension_path)
+      extension_id = browser.install_extension(simple_extension_path).id
       target = browser.wait_for_target(
         predicate: lambda { |candidate|
           candidate.url.include?(extension_id) && candidate.type == 'service_worker'
@@ -80,7 +80,7 @@ RSpec.describe 'extensions' do
 
   it 'should list extension workers' do
     with_extension_browser do |browser|
-      extension_id = browser.install_extension(simple_extension_path)
+      extension_id = browser.install_extension(simple_extension_path).id
       extension = browser.extensions[extension_id]
       page = browser.new_page
       begin
@@ -102,7 +102,7 @@ RSpec.describe 'extensions' do
   it 'should trigger extension action' do
     with_extension_browser do |browser|
       page = browser.new_page
-      extension_id = browser.install_extension(simple_extension_path)
+      extension_id = browser.install_extension(simple_extension_path).id
       begin
         extension = browser.extensions[extension_id]
         page.trigger_extension_action(extension)
@@ -122,7 +122,7 @@ RSpec.describe 'extensions' do
 
   it 'should list extension pages', sinatra: true do
     with_extension_browser do |browser, server|
-      extension_id = browser.install_extension(extension_with_page_path)
+      extension_id = browser.install_extension(extension_with_page_path).id
       extension = browser.extensions[extension_id]
       page = browser.new_page
       begin
@@ -152,7 +152,7 @@ RSpec.describe 'extensions' do
 
   it 'should capture console logs from extension pages', sinatra: true do
     with_extension_browser do |browser, server|
-      extension_id = browser.install_extension(extension_with_page_path)
+      extension_id = browser.install_extension(extension_with_page_path).id
       extension = browser.extensions[extension_id]
       page = browser.new_page
       begin
@@ -183,7 +183,7 @@ RSpec.describe 'extensions' do
 
   it 'should capture console logs from extension workers', sinatra: true do
     with_extension_browser do |browser, server|
-      extension_id = browser.install_extension(extension_with_page_path)
+      extension_id = browser.install_extension(extension_with_page_path).id
       extension = browser.extensions[extension_id]
       page = browser.new_page
       begin
@@ -212,7 +212,7 @@ RSpec.describe 'extensions' do
 
   it 'should remove extension from list after uninstall' do
     with_extension_browser do |browser|
-      extension_id = browser.install_extension(simple_extension_path)
+      extension_id = browser.install_extension(simple_extension_path).id
       target = browser.wait_for_target(
         predicate: lambda { |candidate|
           candidate.url.include?(extension_id) && candidate.type == 'service_worker'
@@ -232,7 +232,7 @@ RSpec.describe 'extensions' do
       extension_id = browser.install_extension(
         simple_extension_path,
         enabled_in_incognito: true,
-      )
+      ).id
       context = browser.create_browser_context
       page = context.new_page
       begin
@@ -259,7 +259,7 @@ RSpec.describe 'extensions' do
 
   it 'should expose extension realms on page', sinatra: true do
     with_extension_browser do |browser, server|
-      extension_id = browser.install_extension(simple_extension_path)
+      extension_id = browser.install_extension(simple_extension_path).id
       page = browser.new_page
       begin
         page.goto(server.empty_page)

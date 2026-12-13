@@ -6,6 +6,7 @@ require 'json'
 require 'objspace'
 require "stringio"
 
+require_relative './remote_exception'
 require_relative './page/metrics'
 require_relative './page/pdf_options'
 require_relative './page/screenshot_options'
@@ -63,7 +64,6 @@ class Puppeteer::Page
     @exposed_function_bindings = {}
     @coverage = Puppeteer::Coverage.new(client, logger: logger)
     @javascript_enabled = true
-    @screenshot_task_queue = ScreenshotTaskQueue.new
     @screencast_session_count = 0
     @screencast_start_promise = nil
     @screencast_mutex = Mutex.new
@@ -88,6 +88,9 @@ class Puppeteer::Page
       handle_secondary_target(session)
     end
     @target_manager = @target.target_manager
+    @target_changed_listener_id = @target_manager.add_event_listener(TargetManagerEmittedEvents::TargetChanged) do |changed, info|
+      close_if_discarded if changed == @tab_target && info.subtype == 'unloaded'
+    end
     @target_gone_listener_id = @target_manager.add_event_listener(
       TargetManagerEmittedEvents::TargetGone,
       &method(:handle_detached_from_target)
@@ -106,21 +109,21 @@ class Puppeteer::Page
     network_manager = @frame_manager.network_manager
     network_manager.on_event(NetworkManagerEmittedEvents::Request) do |event|
       @inflight_requests.add(event)
-      emit_event(PageEmittedEvents::Request, event)
+      forward_event(PageEmittedEvents::Request, event)
     end
     network_manager.on_event(NetworkManagerEmittedEvents::Response) do |event|
-      emit_event(PageEmittedEvents::Response, event)
+      forward_event(PageEmittedEvents::Response, event)
     end
     network_manager.on_event(NetworkManagerEmittedEvents::RequestServedFromCache) do |event|
-      emit_event(PageEmittedEvents::RequestServedFromCache, event)
+      forward_event(PageEmittedEvents::RequestServedFromCache, event)
     end
     network_manager.on_event(NetworkManagerEmittedEvents::RequestFailed) do |event|
       @inflight_requests.delete(event)
-      emit_event(PageEmittedEvents::RequestFailed, event)
+      forward_event(PageEmittedEvents::RequestFailed, event)
     end
     network_manager.on_event(NetworkManagerEmittedEvents::RequestFinished) do |event|
       @inflight_requests.delete(event)
-      emit_event(PageEmittedEvents::RequestFinished, event)
+      forward_event(PageEmittedEvents::RequestFinished, event)
     end
     @file_chooser_interception_is_disabled = false
     @file_chooser_interceptors = Set.new
@@ -166,7 +169,7 @@ class Puppeteer::Page
   private def handle_activation(session)
     @client = session
     @target = session.target
-    @target.instance_variable_set(:@page, self)
+    @target.adopt_page(self)
     @keyboard.update_client(session)
     @mouse.update_client(session)
     @touchscreen.update_client(session)
@@ -186,6 +189,21 @@ class Puppeteer::Page
     @emulation_manager.register_speculative_session(session)
   end
 
+  # @rbs return: Hash[Symbol, untyped]? -- Tab strip information if available
+  def tab_info
+    data = @tab_session.send_message('Target.getTargetInfo').dig('targetInfo', 'embedderData')
+    return nil unless data && data['tabStripIndex'].is_a?(Numeric)
+
+    { index: data['tabStripIndex'], active: data['tabActive'] || false,
+      pinned: data['tabPinned'] || false, group_id: data['tabGroupId'] }.compact
+  end
+
+  # @rbs clicks: bool? -- Show click indicators, nil resets the setting
+  # @rbs return: void -- Update all frame sessions
+  def visualize_input(clicks: nil)
+    @frame_manager.visualize_input(!!clicks)
+  end
+
   private def mark_closed
     return if @closed
 
@@ -202,10 +220,17 @@ class Puppeteer::Page
       session.remove_event_listener(listener_id)
     end
     @tab_session.remove_event_listener(@swapped_session_listener_id, @secondary_session_listener_id)
-    @target_manager.remove_event_listener(@target_gone_listener_id)
+    @target_manager.remove_event_listener(@target_gone_listener_id, @target_changed_listener_id)
+  end
+
+  # A crash leaves the primary target attached. Prerender activation can
+  # detach it while the tab stays loaded. Only a discard satisfies both.
+  private def close_if_discarded
+    mark_closed unless @tab_target._child_targets.include?(@target)
   end
 
   private def handle_detached_from_target(target)
+    close_if_discarded if target == @target && @tab_target.unloaded?
     if target == @tab_target
       mark_closed
       return
@@ -240,12 +265,12 @@ class Puppeteer::Page
     if target.raw_type == 'worker'
       return unless session
 
-      console_api_called = lambda do |world, event|
+      console_api_called = lambda do |world, event, source|
         values = event['args'].map do |arg|
           remote_object = Puppeteer::RemoteObject.new(arg)
           Puppeteer::JSHandle.create(context: world.execution_context, remote_object: remote_object)
         end
-        add_console_message(event['type'], values, event['stackTrace'])
+        add_console_message(event['type'], values, event['stackTrace'], worker: source)
       end
       exception_thrown = method(:handle_exception)
 
@@ -372,12 +397,12 @@ class Puppeteer::Page
   # @rbs event: Hash[String, untyped] -- File chooser event payload
   # @rbs return: void -- No return value
   def handle_file_chooser(event)
+    return unless event['backendNodeId']
     return if @file_chooser_interceptors.empty?
 
     frame = @frame_manager.frame(event['frameId'])
     element = frame.main_world.adopt_backend_node(event['backendNodeId'])
     interceptors = @file_chooser_interceptors.to_a
-    @file_chooser_interceptors.clear
     file_chooser = Puppeteer::FileChooser.new(element, event)
     interceptors.each do |promise|
       promise.resolve(file_chooser)
@@ -387,15 +412,12 @@ class Puppeteer::Page
   # @rbs timeout: Numeric? -- Timeout in milliseconds
   # @rbs return: Puppeteer::FileChooser -- File chooser handle
   def wait_for_file_chooser(timeout: nil)
-    if @file_chooser_interceptors.empty?
-      @client.send_message('Page.setInterceptFileChooserDialog', enabled: true)
-    end
-
     option_timeout = timeout || @timeout_settings.timeout
     promise = Async::Promise.new
+    first = @file_chooser_interceptors.empty?
     @file_chooser_interceptors << promise
-
     begin
+      @client.send_message('Page.setInterceptFileChooserDialog', enabled: true) if first
       if option_timeout == 0
         promise.wait
       else
@@ -405,15 +427,26 @@ class Puppeteer::Page
       raise Puppeteer::TimeoutError.new("Waiting for `FileChooser` failed: #{option_timeout}ms exceeded")
     ensure
       @file_chooser_interceptors.delete(promise)
+      if @file_chooser_interceptors.empty?
+        begin
+          @client.send_message('Page.setInterceptFileChooserDialog', enabled: false)
+        rescue Puppeteer::Connection::ProtocolError => error
+          log_error(error)
+        end
+      end
     end
   end
 
   define_async_method :async_wait_for_file_chooser
 
-  # @rbs geolocation: Puppeteer::Geolocation -- Geolocation override
+  # @rbs geolocation: Puppeteer::Geolocation? -- Geolocation override
   # @rbs return: void -- No return value
   def geolocation=(geolocation)
-    @client.send_message('Emulation.setGeolocationOverride', geolocation.to_h)
+    if geolocation
+      @client.send_message('Emulation.setGeolocationOverride', geolocation.to_h)
+    else
+      @client.send_message('Emulation.clearGeolocationOverride')
+    end
   end
 
   attr_reader :javascript_enabled, :service_worker_bypassed, :target, :client, :logger
@@ -502,8 +535,8 @@ class Puppeteer::Page
         url: url,
         line_number: line_number,
       )
-      emit_event(PageEmittedEvents::Console,
-        Puppeteer::ConsoleMessage.new(level, text, [], console_message_location))
+      forward_event(PageEmittedEvents::Console,
+        Puppeteer::ConsoleMessage.new(level, text, [], console_message_location, page: self))
     end
   end
 
@@ -862,9 +895,8 @@ class Puppeteer::Page
   # @rbs return: void -- No return value
   def capture_heap_snapshot(path:)
     @client.send_message('HeapProfiler.enable')
-    @client.send_message('HeapProfiler.collectGarbage')
-
     begin
+      @client.send_message('HeapProfiler.collectGarbage')
       file = Puppeteer::FileSystem.open_for_writing(path, mode: 'w')
       begin
         listener_id = @client.add_event_listener('HeapProfiler.addHeapSnapshotChunk') do |event|
@@ -900,7 +932,16 @@ class Puppeteer::Page
     attr_reader :exception_details
   end
 
-  private def handle_exception(exception_details)
+  private def handle_exception(exception_details, remote = nil)
+    unless remote
+      context = @frame_manager.find_execution_context(exception_details['executionContextId'], @client)
+      remote = Puppeteer::RemoteException.new(exception_details, context)
+    end
+    begin
+      emit_event(PageEmittedEvents::Exception, remote)
+    ensure
+      remote.handle&.dispose_symbol
+    end
     exception = exception_details['exception']
     if exception
       is_error_object = exception['type'] == 'object' && exception['subtype'] == 'error'
@@ -939,7 +980,7 @@ class Puppeteer::Page
       remote_object = Puppeteer::RemoteObject.new(arg)
       Puppeteer::JSHandle.create(context: context, remote_object: remote_object)
     end
-    add_console_message(event['type'], values, event['stackTrace'])
+    add_console_message(event['type'], values, event['stackTrace'], frame: context.world.frame)
   end
 
   # @rbs event: Hash[String, untyped] -- Binding called payload
@@ -1129,7 +1170,13 @@ class Puppeteer::Page
     debug_puts(error)
   end
 
-  private def add_console_message(type, args, stack_trace)
+  private def forward_event(name, event)
+    emit_event(name, event)
+    browser_context.emit_event(name, event)
+    browser.emit_event(name, event)
+  end
+
+  private def add_console_message(type, args, stack_trace, frame: nil, worker: nil)
     text_tokens = args.map { |arg| console_value_from_js_handle(arg) }
 
     stack_trace_locations =
@@ -1139,17 +1186,20 @@ class Puppeteer::Page
             url: call_frame['url'],
             line_number: call_frame['lineNumber'],
             column_number: call_frame['columnNumber'],
+            script_id: call_frame['scriptId'],
           )
         end
       else
         []
       end
-    console_message = Puppeteer::ConsoleMessage.new(type, text_tokens.join(' '), args, stack_trace_locations)
-    emit_event(PageEmittedEvents::Console, console_message)
+    console_message = Puppeteer::ConsoleMessage.new(type, text_tokens.join(' '), args, stack_trace_locations, page: self, frame: frame, worker: worker)
+    forward_event(PageEmittedEvents::Console, console_message)
   end
 
   private def console_value_from_js_handle(handle)
     remote_object = handle.remote_object
+    return 'undefined' if remote_object.type == 'undefined'
+    return 'null' if remote_object.sub_type == 'null'
     return remote_object.value unless remote_object.object_id?
 
     value_from_remote_object_reference(remote_object)
@@ -1543,7 +1593,8 @@ class Puppeteer::Page
     unless ['screen', 'print', ''].include?(media_type_str)
       raise ArgumentError.new("Unsupported media type: #{media_type}")
     end
-    @client.send_message('Emulation.setEmulatedMedia', media: media_type_str)
+    @client.send_message('Emulation.setEmulatedMedia', media: media_type_str, features: @media_features || [])
+    @media_type = media_type_str
   end
 
   # @rbs factor: Numeric? -- CPU throttling rate
@@ -1559,17 +1610,13 @@ class Puppeteer::Page
   # @rbs features: Array[Hash[Symbol, untyped]]? -- Media feature overrides
   # @rbs return: void -- No return value
   def emulate_media_features(features)
-    if features.nil?
-      @client.send_message('Emulation.setEmulatedMedia', features: nil)
-    elsif features.is_a?(Array)
-      features.each do |media_feature|
-        name = media_feature[:name]
-        unless /^(?:prefers-(?:color-scheme|reduced-motion)|color-gamut)$/.match?(name)
-          raise ArgumentError.new("Unsupported media feature: #{name}")
-        end
-      end
-      @client.send_message('Emulation.setEmulatedMedia', features: features)
+    supported = %w[prefers-color-scheme prefers-reduced-motion prefers-contrast prefers-reduced-transparency color-gamut forced-colors]
+    features&.each do |feature|
+      name = feature[:name] || feature['name']
+      raise ArgumentError.new("Unsupported media feature: #{name}") unless supported.include?(name)
     end
+    @client.send_message('Emulation.setEmulatedMedia', media: @media_type || '', features: features || [])
+    @media_features = features&.map(&:dup)
   end
 
   # @rbs timezone_id: String? -- Timezone ID
@@ -1630,11 +1677,13 @@ class Puppeteer::Page
   # @rbs return: void -- No return value
   def viewport=(viewport)
     needs_reload = @emulation_manager.emulate_viewport(viewport)
-    @viewport = viewport
+    @viewport = viewport&.dup
     reload if needs_reload
   end
 
-  attr_reader :viewport
+  def viewport
+    @viewport&.dup
+  end
 
   # Resizes the browser window of this page so that the content area
   # (excluding browser UI) has the specified width and height.
@@ -1750,8 +1799,10 @@ class Puppeteer::Page
   # @rbs max_height: Numeric? -- Maximum frame height in pixels
   # @rbs frame_rate: Numeric? -- Maximum frame rate in frames per second
   # @rbs fps: Numeric? -- Frame rate alias for frame_rate
+  # @rbs browser_window: bool -- Capture the whole browser window
   # @rbs return: Puppeteer::ScreenRecording -- Active recording
   def record(
+    browser_window: false,
     path: nil,
     overwrite: true,
     audio: nil,
@@ -1770,6 +1821,7 @@ class Puppeteer::Page
     output = open_recording_output(path, overwrite: overwrite) if path
     options = {
       audio: audio,
+      browser_window: browser_window,
       max_width: max_width,
       max_height: max_height,
       frame_rate: frame_rate,
@@ -1843,8 +1895,8 @@ class Puppeteer::Page
     end
     main_frame.puppeteer_world.evaluate(<<~JAVASCRIPT)
       () => [
-        window.visualViewport.width * window.devicePixelRatio,
-        window.visualViewport.height * window.devicePixelRatio,
+        Math.round(window.visualViewport.width * window.devicePixelRatio),
+        Math.round(window.visualViewport.height * window.devicePixelRatio),
         window.devicePixelRatio,
       ]
     JAVASCRIPT
@@ -1910,7 +1962,13 @@ class Puppeteer::Page
     end
 
     private def arguments
-      @args.map { |arg| arg.nil? ? nil : JSON.dump(arg) }.join(", ")
+      @args.map do |arg|
+        if arg.is_a?(Float) && !arg.finite?
+          arg.to_s
+        else
+          JSON.dump(arg)
+        end
+      end.join(', ')
     end
   end
 
@@ -1990,9 +2048,7 @@ class Puppeteer::Page
     screenshot_options = ScreenshotOptions.new(options)
 
     guard = browser_context.start_screenshot
-    @screenshot_task_queue.post_task do
-      screenshot_task(screenshot_options.type, screenshot_options)
-    end
+    screenshot_task(screenshot_options.type, screenshot_options)
   ensure
     guard&.release
   end
@@ -2134,6 +2190,8 @@ class Puppeteer::Page
     else
       raise
     end
+  ensure
+    chunks&.close
   end
 
   # @rbs run_before_unload: bool -- Whether to run beforeunload handlers
@@ -2170,8 +2228,10 @@ class Puppeteer::Page
   # @rbs button: String? -- Mouse button
   # @rbs count: Integer? -- Number of clicks to perform
   # @rbs return: void -- No return value
-  def click(selector, delay: nil, button: nil, count: nil)
-    main_frame.click(selector, delay: delay, button: button, count: count)
+  # @rbs offset: Hash[Symbol, Numeric]? -- Click offset
+  # @rbs check_coverage: bool -- Check for an obscured click point
+  def click(selector, delay: nil, button: nil, count: nil, offset: nil, check_coverage: true)
+    main_frame.click(selector, delay: delay, button: button, count: count, offset: offset, check_coverage: check_coverage)
   end
 
   define_async_method :async_click

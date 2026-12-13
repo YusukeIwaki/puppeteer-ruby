@@ -58,6 +58,7 @@ class Puppeteer::FrameManager
   def initialize(client, page, ignore_https_errors, timeout_settings, network_enabled: true, logger: nil)
     @client = client
     @page = page
+    @visualize_clicks = page.browser.visualize_clicks
     @logger = logger
     @network_manager = Puppeteer::NetworkManager.new(client, ignore_https_errors, self, network_enabled: network_enabled, logger: logger)
     @timeout_settings = timeout_settings
@@ -218,6 +219,7 @@ class Puppeteer::FrameManager
     promises = [
       client.async_send_message('Page.enable'),
       client.async_send_message('Page.getFrameTree'),
+      @visualize_clicks ? client.async_send_message('Page.setInputVisualization', clicks: true) : nil,
     ].compact
     results = Puppeteer::AsyncUtils.await_promise_all(*promises)
     frame_tree = results[1]['frameTree']
@@ -645,6 +647,7 @@ class Puppeteer::FrameManager
     frame.navigated(frame_payload)
 
     emit_event(FrameManagerEmittedEvents::FrameNavigated, frame)
+    @page.emit_event(PageEmittedEvents::FrameNavigatedNewDocument, frame)
   end
 
   # @param session [Puppeteer::CDPSession]
@@ -680,6 +683,7 @@ class Puppeteer::FrameManager
     frame = @frames[frame_id]
     return unless frame
     frame.navigated_within_document(url)
+    @page.emit_event(PageEmittedEvents::FrameNavigatedSameDocument, frame)
     emit_event(FrameManagerEmittedEvents::FrameNavigatedWithinDocument, frame)
     emit_event(FrameManagerEmittedEvents::FrameNavigated, frame)
   end
@@ -730,6 +734,7 @@ class Puppeteer::FrameManager
           end
           world.origin = origin
           world.world_id = extension_id
+          frame.page.browser.prefetch_extension(extension_id)
         else
           log_error('Error while parsing extension id')
           return
@@ -787,6 +792,19 @@ class Puppeteer::FrameManager
         context.world&.delete_context(context)
         false # remove
       end
+    end
+  end
+
+  def find_execution_context(context_id, session)
+    @context_id_to_context["#{session.id}:#{context_id}"]
+  end
+
+  def visualize_input(clicks)
+    @visualize_clicks = clicks
+    frames.map(&:_client).uniq.each do |client|
+      client.send_message('Page.setInputVisualization', clicks: clicks)
+    rescue Puppeteer::TargetCloseError
+      raise if client == @client
     end
   end
 

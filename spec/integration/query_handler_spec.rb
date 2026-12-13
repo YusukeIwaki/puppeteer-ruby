@@ -167,3 +167,33 @@ RSpec.describe 'Query handler tests' do
     end
   end
 end
+
+RSpec.describe 'P selectors' do
+  it 'should work with normalized text selectors' do
+    with_test_state do |page:, **|
+      page.content = "<p id=\"a\">Order\n    confirmed</p>" \
+                     "<p id=\"b\">Multi   spaced\t\fwords</p>" \
+                     "<p id=\"c\">\n    Padded text\n</p>" \
+                     '<input id="d" value="In   put" />'
+      ids = ->(selector) { page.eval_on_selector_all(selector, 'elements => elements.map(element => element.id)') }
+
+      expect(ids.call('::-p-text(Order confirmed)')).to eq([])
+      expect(ids.call('::-p-text-normalized(Order confirmed)')).to eq(['a'])
+      expect(ids.call('::-p-text-normalized(Multi spaced words)')).to eq(['b'])
+      expect(ids.call('::-p-text-normalized(Padded text)')).to eq(['c'])
+      expect(ids.call('::-p-text-normalized(In put)')).to eq(['d'])
+      expect(ids.call('::-p-text-normalized(Order   confirmed)')).to eq(['a'])
+      expect(ids.call("::-p-text-normalized(\"Multi  spaced\twords\")")).to eq(['b'])
+      expect(ids.call('::-p-text-normalized(Orderconfirmed)')).to eq([])
+    end
+  end
+
+  it 'should not normalize non-breaking spaces in normalized text selectors' do
+    with_test_state do |page:, **|
+      page.content = '<p id="a">Total:&nbsp;42</p>'
+      expect(page.query_selector('::-p-text-normalized(Total: 42)')).to be_nil
+      element = page.query_selector("::-p-text-normalized(Total:\u00A042)")
+      expect(element.evaluate('element => element.id')).to eq('a')
+    end
+  end
+end

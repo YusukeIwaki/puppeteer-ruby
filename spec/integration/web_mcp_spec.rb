@@ -5,7 +5,7 @@ RSpec.describe 'Page.webmcp' do
 
   def with_webmcp_test_state(&block)
     args = [*default_launch_options[:args], '--enable-features=WebMCP']
-    with_browser(args: args) do |browser|
+    with_browser(args: args, ignore_https_errors: true) do |browser|
       with_test_state(browser: browser) do |state|
         state[:page].goto(state[:https_server].empty_page)
         block.call(**state)
@@ -38,7 +38,7 @@ RSpec.describe 'Page.webmcp' do
     JAVASCRIPT
   end
 
-  def register_declarative_tool(page, name: 'declarative tool name', description: 'tool description')
+  def register_declarative_tool(page, name: 'declarative-tool-name', description: 'tool description')
     page.evaluate(<<~JAVASCRIPT)
       () => {
         const form = document.createElement('form');
@@ -87,7 +87,7 @@ RSpec.describe 'Page.webmcp' do
       page.evaluate(<<~JAVASCRIPT)
         () => {
           const form = document.createElement('form');
-          form.setAttribute('toolname', 'declarative tool name');
+          form.setAttribute('toolname', 'declarative-tool-name');
           form.setAttribute('tooldescription', 'tool description');
           form.setAttribute('toolautosubmit', '');
           document.body.appendChild(form);
@@ -105,7 +105,7 @@ RSpec.describe 'Page.webmcp' do
       expect(tools[0].form_element).to be_nil
       expect(tools[0].location).not_to be_nil
 
-      expect(tools[1].name).to eq('declarative tool name')
+      expect(tools[1].name).to eq('declarative-tool-name')
       expect(tools[1].description).to eq('tool description')
       expect(tools[1].input_schema).to eq(
         'type' => 'object',
@@ -116,6 +116,33 @@ RSpec.describe 'Page.webmcp' do
       expect(tools[1].frame).to eq(page.main_frame)
       expect(tools[1].form_element).not_to be_nil
       expect(tools[1].location).to be_nil
+    end
+  end
+
+  it 'should expose tool outputSchema' do
+    with_webmcp_test_state do |page:, **|
+      added = event_promise(page.webmcp, 'toolsadded')
+      page.evaluate(<<~JS)
+        async () => {
+          await document.modelContext.registerTool({
+            name: 'test-tool-1', description: 'A test tool 1',
+            outputSchema: {
+              type: 'object',
+              properties: {greeting: {type: 'string', description: 'A greeting'}},
+              required: ['greeting'],
+            },
+            execute: () => ({greeting: 'hello'}),
+          });
+        }
+      JS
+      tools = added.wait.tools
+      expect(tools.length).to eq(1)
+      expect(tools.first.name).to eq('test-tool-1')
+      expect(tools.first.output_schema).to eq(
+        'type' => 'object',
+        'properties' => { 'greeting' => { 'type' => 'string', 'description' => 'A greeting' } },
+        'required' => ['greeting'],
+      )
     end
   end
 
@@ -137,7 +164,7 @@ RSpec.describe 'Page.webmcp' do
       register_declarative_tool(page)
       added_tools = declarative_added.wait.tools
       expect(added_tools.length).to eq(1)
-      expect(added_tools.first.name).to eq('declarative tool name')
+      expect(added_tools.first.name).to eq('declarative-tool-name')
       expect(added_tools.first.description).to eq('tool description')
       expect(added_tools.first.annotations).to be_nil
       expect(added_tools.first.input_schema).to eq(
@@ -192,7 +219,7 @@ RSpec.describe 'Page.webmcp' do
       page.evaluate("() => document.querySelector('form').remove()")
       removed_tools = declarative_removed.wait.tools
       expect(removed_tools.length).to eq(1)
-      expect(removed_tools.first.name).to eq('declarative tool name')
+      expect(removed_tools.first.name).to eq('declarative-tool-name')
       expect(removed_tools.first.description).to eq('tool description')
       expect(removed_tools.first.input_schema).to eq(
         'type' => 'object',
@@ -216,7 +243,7 @@ RSpec.describe 'Page.webmcp' do
       page.goto(https_server.empty_page)
       removed_tools = removed.wait.tools
       expect(removed_tools.length).to eq(1)
-      expect(removed_tools.first.name).to eq('declarative tool name')
+      expect(removed_tools.first.name).to eq('declarative-tool-name')
       expect(page.webmcp.tools).to be_empty
     end
   end
@@ -254,7 +281,7 @@ RSpec.describe 'Page.webmcp' do
       page.goto("#{https_server.empty_page}#hash")
 
       expect(page.webmcp.tools.length).to eq(1)
-      expect(page.webmcp.tools.map(&:name)).to eq(['declarative tool name'])
+      expect(page.webmcp.tools.map(&:name)).to eq(['declarative-tool-name'])
     end
   end
 
@@ -269,7 +296,7 @@ RSpec.describe 'Page.webmcp' do
       page.evaluate(<<~JAVASCRIPT)
         async () => {
           const [tool] = await document.modelContext.getTools();
-          document.modelContext.executeTool(tool, JSON.stringify({text: 'test'}));
+          void document.modelContext.executeTool(tool, {text: 'test'});
         }
       JAVASCRIPT
       tool_call = tool_called.wait
@@ -293,7 +320,7 @@ RSpec.describe 'Page.webmcp' do
       tool_called = event_promise(page.webmcp, 'toolinvoked')
       tool_responded = event_promise(page.webmcp, 'toolresponded')
 
-      execute_page_tool(page, JSON.generate('text' => 'world'))
+      execute_page_tool(page, 'text' => 'world')
       call = tool_called.wait
       response = tool_responded.wait
       expect(response.id).to eq(call.id)
@@ -319,7 +346,7 @@ RSpec.describe 'Page.webmcp' do
       tool_called = event_promise(page.webmcp, 'toolinvoked')
       tool_responded = event_promise(page.webmcp, 'toolresponded')
 
-      execute_page_tool(page, '{}')
+      execute_page_tool(page, nil)
       call = tool_called.wait
       response = tool_responded.wait
       expect(response.id).to eq(call.id)
@@ -333,18 +360,29 @@ RSpec.describe 'Page.webmcp' do
 
   it 'should fire toolresponded event with errorText' do
     with_webmcp_test_state do |page:, **|
-      register_imperative_tool(page)
+      expect(page.webmcp).to be_a(Puppeteer::WebMCP)
+      added = event_promise(page.webmcp, 'toolsadded')
+      page.evaluate(<<~JS)
+        () => {
+          const form = document.createElement('form');
+          form.setAttribute('toolname', 'declarative-tool-name');
+          form.setAttribute('tooldescription', 'tool description');
+          form.setAttribute('toolautosubmit', '');
+          document.body.appendChild(form);
+        }
+      JS
+      added.wait
       tool_called = event_promise(page.webmcp, 'toolinvoked')
       tool_responded = event_promise(page.webmcp, 'toolresponded')
 
-      execute_page_tool(page, 'invalid json')
+      execute_page_tool(page, 'nonexistent' => 'value')
       call = tool_called.wait
       response = tool_responded.wait
       expect(response.id).to eq(call.id)
       expect(response.call).to equal(call)
       expect(response.status).to eq('Error')
       expect(response.output).to be_nil
-      expect(response.error_text).to eq('Failed to parse input arguments')
+      expect(response.error_text).to eq('Input contains a parameter "nonexistent" but there is no such parameter for the tool')
       expect(response.exception).to be_nil
     end
   end
@@ -367,6 +405,43 @@ RSpec.describe 'Page.webmcp' do
     end
   end
 
+  it 'should not invoke a replaced tool with the same name' do
+    with_webmcp_test_state do |page:, **|
+      added = event_promise(page.webmcp, 'toolsadded')
+      controller = page.evaluate_handle(<<~JS)
+        async () => {
+          const controller = new AbortController();
+          await document.modelContext.registerTool({
+            name: 'same-name', description: 'Old tool', execute: () => 'old',
+          }, {signal: controller.signal});
+          return controller;
+        }
+      JS
+      added.wait
+      old_tool = page.webmcp.tools.first
+      removed = event_promise(page.webmcp, 'toolsremoved')
+      controller.evaluate('controller => controller.abort()')
+      removed.wait
+      controller.dispose
+      added = event_promise(page.webmcp, 'toolsadded')
+      page.evaluate(<<~JS)
+        async () => {
+          await document.modelContext.registerTool({
+            name: 'same-name', description: 'New tool', execute: () => 'new',
+          });
+        }
+      JS
+      added.wait
+      tools = page.webmcp.tools
+      expect(tools.length).to eq(1)
+      expect(tools.first).not_to eq(old_tool)
+      expect { old_tool.execute }.to raise_error(Puppeteer::Connection::ProtocolError)
+      result = tools.first.execute
+      expect(result.status).to eq('Completed')
+      expect(result.output).to eq('new')
+    end
+  end
+
   it 'should emit issue event from WebMCP form missing tooldescription' do
     with_webmcp_test_state do |page:, **|
       issue = async_promise { wait_for_event(page, 'issue') }
@@ -383,7 +458,7 @@ RSpec.describe 'Page.webmcp' do
     page.evaluate(<<~JAVASCRIPT, input)
       async input => {
         const [tool] = await document.modelContext.getTools();
-        document.modelContext.executeTool(tool, input);
+        void document.modelContext.executeTool(tool, input ?? undefined);
       }
     JAVASCRIPT
   end

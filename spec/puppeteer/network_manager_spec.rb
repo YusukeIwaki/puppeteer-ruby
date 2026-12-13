@@ -220,4 +220,177 @@ RSpec.describe Puppeteer::NetworkManager do
       expect(errors).to include(error)
     end
   end
+
+  describe 'restarted requests (crbug.com/1196004)' do
+    let(:network_id) { '3C6E9E2A5D1B4F3F5E8C0B1A2D3E4F50' }
+    let(:frame_id) { '84AC261A351B86932B775B76D1DD79F8' }
+    let(:font) do
+      { 'url' => 'https://example.com/fonts/font.woff2', 'method' => 'GET', 'headers' => {},
+        'initialPriority' => 'VeryHigh', 'referrerPolicy' => 'strict-origin-when-cross-origin' }
+    end
+    let(:jobs) { %w[interception-job-1.0 interception-job-2.0] }
+    let(:requests) { [] }
+    let(:finished) { [] }
+    let(:commands) { [] }
+    let(:other_url) { 'https://example.com/fonts/other.woff2' }
+
+    def session
+      Object.new.extend(Puppeteer::EventCallbackable).tap do |cdp|
+        allow(cdp).to receive(:send_message) do |method, params = nil|
+          commands << [cdp, method, params]
+        end
+      end
+    end
+
+    let(:client) { session }
+
+    def setup_interception(&handler)
+      allow(frame_manager).to receive(:frame).and_return(nil)
+      instance.request_interception = true
+      instance.on(NetworkManagerEmittedEvents::Request) do |request|
+        requests << request
+        handler.call(request)
+      end
+      instance.on(NetworkManagerEmittedEvents::RequestFinished) { |request| finished << request }
+    end
+
+    def sent(method, cdp = client)
+      commands.filter_map { |owner, name, params| params if owner == cdp && method == name }
+    end
+
+    def start_request(payload = font, redirect: nil)
+      client.emit_event('Network.requestWillBeSent', {
+        'requestId' => network_id, 'loaderId' => '11ACE9783588040D644B905E8B55285B',
+        'documentURL' => 'https://example.com/', 'type' => 'Font', 'frameId' => frame_id,
+        'request' => payload.merge('mixedContentType' => 'none', 'isSameSite' => true),
+        'timestamp' => 224604.980827, 'wallTime' => 1637955746.786191,
+        'initiator' => { 'type' => 'parser', 'url' => 'https://example.com/style.css' },
+        'redirectHasExtraInfo' => false, 'redirectResponse' => redirect, 'hasUserGesture' => false
+      })
+    end
+
+    def pause(index, payload: font, cdp: client, redirect: nil)
+      cdp.emit_event('Fetch.requestPaused', {
+        'requestId' => jobs[index], 'request' => payload, 'resourceType' => 'Font',
+        'frameId' => frame_id, 'networkId' => network_id, 'redirectedRequestId' => redirect
+      }.compact)
+    end
+
+    def finish_request
+      client.emit_event('Network.responseReceived', {
+        'requestId' => network_id, 'loaderId' => '11ACE9783588040D644B905E8B55285B',
+        'timestamp' => 224605.0, 'type' => 'Font', 'hasExtraInfo' => false, 'frameId' => frame_id,
+        'response' => {
+          'url' => font['url'], 'status' => 200, 'statusText' => 'OK', 'headers' => {},
+          'mimeType' => 'font/woff2', 'charset' => '', 'connectionReused' => false,
+          'connectionId' => 1, 'encodedDataLength' => 100, 'securityState' => 'secure'
+        }
+      })
+      client.emit_event('Network.loadingFinished', {
+        'requestId' => network_id, 'timestamp' => 224605.1, 'encodedDataLength' => 100
+      })
+    end
+
+    it 'should continue the restarted request with the same overrides' do
+      setup_interception { |request| request.continue(headers: { 'x-test' => '1' }) }
+      start_request
+      pause(0)
+      pause(1)
+      finish_request
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.continueRequest')).to eq(jobs.map { |id| { requestId: id, headers: [{ name: 'x-test', value: '1' }] } })
+      expect(finished.map(&:url)).to eq([font['url']])
+    end
+
+    it 'should detect the restart when the URL and method were overridden' do
+      setup_interception { |request| request.continue(url: other_url, method: 'POST') }
+      start_request
+      pause(0)
+      pause(1, payload: font.merge('url' => other_url, 'method' => 'POST'))
+      finish_request
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.continueRequest')).to eq(jobs.map { |id| { requestId: id, url: other_url, method: 'POST' } })
+      expect(finished.map(&:url)).to eq([font['url']])
+    end
+
+    it 'should not mistake a same-URL redirect for a restart' do
+      setup_interception(&:continue)
+      start_request
+      pause(0)
+      pause(1, redirect: jobs.first)
+      start_request(redirect: {
+        'url' => font['url'], 'status' => 307, 'statusText' => 'Temporary Redirect',
+        'headers' => { 'location' => font['url'] }
+      })
+      finish_request
+      expect(requests.size).to eq(2)
+      expect(requests.last.redirect_chain).to eq([requests.first])
+      expect(sent('Fetch.continueRequest')).to eq(jobs.map { |id| { requestId: id } })
+      expect(finished.map(&:url)).to eq([font['url'], font['url']])
+    end
+
+    it 'should detect the restart when the URL has a fragment' do
+      payload = font.merge('url' => 'https://example.com/fonts/font.eot?', 'urlFragment' => '#iefix')
+      setup_interception(&:continue)
+      start_request(payload)
+      pause(0, payload: payload)
+      pause(1, payload: payload)
+      finish_request
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.continueRequest')).to eq(jobs.map { |id| { requestId: id } })
+      expect(finished.map(&:url)).to eq(['https://example.com/fonts/font.eot?#iefix'])
+    end
+
+    it 'should detect the restart when it pauses the original URL despite an override' do
+      setup_interception { |request| request.continue(url: other_url) }
+      start_request
+      pause(0)
+      pause(1)
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.continueRequest')).to eq(jobs.map { |id| { requestId: id, url: other_url } })
+    end
+
+    it 'should respond to the restarted request when the user responded' do
+      setup_interception { |request| request.respond(status: 200, body: 'font') }
+      start_request
+      pause(0)
+      pause(1)
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.fulfillRequest').map { |params| params[:requestId] }).to eq(jobs)
+      expect(sent('Fetch.continueRequest')).to be_empty
+    end
+
+    it 'should respond to the restarted request when the user responded cooperatively' do
+      setup_interception { |request| request.respond(status: 200, body: 'font', priority: 0) }
+      start_request
+      pause(0)
+      Async::Task.current.yield if Async::Task.current?
+      pause(1)
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.fulfillRequest').map { |params| params[:requestId] }).to eq(jobs)
+      expect(sent('Fetch.continueRequest')).to be_empty
+    end
+
+    it 'should abort the restarted request when the user aborted' do
+      setup_interception { |request| request.abort(error_code: :blockedbyclient) }
+      start_request
+      pause(0)
+      pause(1)
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.failRequest')).to eq(jobs.map { |id| { requestId: id, errorReason: 'BlockedByClient' } })
+      expect(sent('Fetch.continueRequest')).to be_empty
+    end
+
+    it 'should replay the restarted request on the session that paused it again' do
+      setup_interception { |request| request.abort(error_code: :blockedbyclient) }
+      other = session
+      instance.add_client(other)
+      start_request
+      pause(0)
+      pause(1, cdp: other)
+      expect(requests.size).to eq(1)
+      expect(sent('Fetch.failRequest')).to eq([{ requestId: jobs.first, errorReason: 'BlockedByClient' }])
+      expect(sent('Fetch.failRequest', other)).to eq([{ requestId: jobs.last, errorReason: 'BlockedByClient' }])
+    end
+  end
 end

@@ -333,6 +333,26 @@ RSpec.describe 'Locator' do
       end
     end
 
+    it 'should work if the input becomes writable later' do
+      with_test_state do |page:, **|
+        page.set_content('<input readonly value="fixed" />')
+        input = page.query_selector('input')
+        result = async_promise { page.locator('input').fill('test') }
+        expect(input.evaluate('el => el.value')).to eq('fixed')
+        input.evaluate('el => { el.readOnly = false; }')
+        result.wait
+        expect(input.evaluate('el => el.value')).to eq('test')
+      end
+    end
+
+    it 'should preserve the selection if no option matches the value' do
+      with_test_state do |page:, **|
+        page.set_content('<select><option value="a">Option A</option><option value="b" selected>Option B</option></select>')
+        expect { page.locator('select').set_timeout(500).fill('zzz') }.to raise_error(Puppeteer::TimeoutError, 'Timed out after waiting 500ms')
+        expect(page.eval_on_selector('select', 'el => el.value')).to eq('b')
+      end
+    end
+
     it 'should work for contenteditable' do
       with_test_state do |page:, **|
         page.content = '<div contenteditable="true"></div>'
@@ -620,6 +640,19 @@ RSpec.describe 'Locator' do
         expect(result.wait).to eq('true')
       end
     end
+
+    it 'should work with arguments' do
+      with_test_state do |page:, **|
+        page.set_content('<div>test</div>')
+        suffix = page.evaluate_handle("() => '-handle'")
+        result = page.locator('::-p-text(test)').map(
+          "(element, suffix, handleSuffix) => (element.textContent ?? '') + suffix + handleSuffix",
+          '-mapped', suffix
+        ).wait
+        expect(result).to eq('test-mapped-handle')
+        suffix.dispose
+      end
+    end
   end
 
   describe 'Locator.prototype.filter' do
@@ -637,6 +670,22 @@ RSpec.describe 'Locator' do
         Puppeteer::AsyncUtils.sleep_seconds(0.1)
         page.evaluate('() => { document.querySelector("div")?.setAttribute("clickable", "true"); }')
         expect(result.wait).to be_nil
+      end
+    end
+
+    it 'should work with arguments' do
+      with_test_state do |page:, **|
+        page.set_content('<div>test</div>')
+        value = page.evaluate_handle("() => 'true'")
+        predicate = '(element, attr, value) => element.getAttribute(attr) === value'
+        result = async_promise do
+          page.locator('::-p-text(test)').set_timeout(5000)
+              .filter("async #{predicate}", 'clickable', value)
+              .filter(predicate, 'clickable', value).hover
+        end
+        page.evaluate("() => { document.querySelector('div')?.setAttribute('clickable', 'true'); }")
+        expect(result.wait).to be_nil
+        value.dispose
       end
     end
   end

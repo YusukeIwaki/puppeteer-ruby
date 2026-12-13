@@ -69,6 +69,9 @@ class Puppeteer::LifecycleWatcher
     @timeout = timeout
 
     @listener_ids = {}
+    @listener_ids['page'] = frame.page.add_event_listener(PageEmittedEvents::Error) do |error|
+      terminate(error)
+    end
     connection = @frame_manager.client.respond_to?(:connection) ? @frame_manager.client.connection : nil
     if connection
       @listener_ids['connection'] = connection.add_event_listener(ConnectionEmittedEvents::Disconnected) do
@@ -207,6 +210,7 @@ class Puppeteer::LifecycleWatcher
   end
 
   def dispose
+    @frame.page.remove_event_listener(@listener_ids.delete('page')) if @listener_ids['page']
     if_present(@listener_ids['frame_manager']) do |ids|
       @frame_manager.remove_event_listener(*ids)
     end

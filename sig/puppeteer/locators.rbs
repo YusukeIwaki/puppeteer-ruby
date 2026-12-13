@@ -75,11 +75,13 @@ class Puppeteer::Locator
 
   # @rbs mapper: String -- JS mapper function
   # @rbs return: Puppeteer::Locator -- Mapped locator
-  def map: (String mapper) -> Puppeteer::Locator
+  # @rbs *args: untyped -- Arguments after the located value
+  def map: (String mapper, *untyped args) -> Puppeteer::Locator
 
   # @rbs predicate: String -- JS predicate function
   # @rbs return: Puppeteer::Locator -- Filtered locator
-  def filter: (String predicate) -> Puppeteer::Locator
+  # @rbs *args: untyped -- Arguments after the located value
+  def filter: (String predicate, *untyped args) -> Puppeteer::Locator
 
   # @rbs predicate: Proc -- Handle predicate
   # @rbs return: Puppeteer::Locator -- Filtered locator
@@ -94,7 +96,8 @@ class Puppeteer::Locator
   # @rbs count: Integer? -- Number of clicks
   # @rbs offset: Hash[Symbol, Numeric]? -- Click offset
   # @rbs return: void -- No return value
-  def click: (?delay: Numeric?, ?button: String?, ?count: Integer?, ?offset: Hash[Symbol, Numeric]?) -> void
+  # @rbs check_coverage: bool -- Check for an obscured click point
+  def click: (?delay: Numeric?, ?button: String?, ?count: Integer?, ?offset: Hash[Symbol, Numeric]?, ?check_coverage: bool) -> void
 
   # @rbs value: String | bool -- Value to fill
   # @rbs typing_threshold: Integer -- Minimum length to switch to direct assignment
