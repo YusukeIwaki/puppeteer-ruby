@@ -1862,10 +1862,6 @@ RSpec.describe Puppeteer::Page do
     end
 
     it 'should resize the browser window to fit page content when fullscreen' do
-      # Upstream allows FAIL or PASS on darwin headless (b/549573183), so a
-      # failure here is recorded as expected rather than skipped outright.
-      pending('broken in headless Chrome after fullscreen (b/549573183)') if headless? && Puppeteer.env.darwin?
-
       options = default_launch_options.merge(
         args: (default_launch_options[:args] || []) + ['--screen-info={3840x2160}'],
       )

@@ -26,6 +26,14 @@ class Puppeteer::HTTPRequest
       @request.instance_variable_set(:@worker, worker)
     end
 
+    # @rbs event: Hash[String, untyped] -- New Fetch.requestPaused event
+    # @rbs client: Puppeteer::CDPSession -- Session that owns the new Fetch job
+    # @rbs replay: bool -- Resend an existing resolution for user interception
+    # @rbs return: bool -- Whether the new job belongs to this request
+    def restart(event, client, replay:)
+      @request.send(:restart_interception, event, client, replay: replay)
+    end
+
     def interception_id
       @request.instance_variable_get(:@interception_id)
     end
@@ -384,12 +392,45 @@ class Puppeteer::HTTPRequest
     end
   end
 
+  # Chrome can replace the Fetch job while keeping the Network request.
+  # Keep the body session and the public request identity unchanged.
+  # @rbs event: Hash[String, untyped] -- New Fetch.requestPaused event
+  # @rbs client: Puppeteer::CDPSession -- Session that owns the new Fetch job
+  # @rbs replay: bool -- Resend an existing resolution for user interception
+  # @rbs return: bool -- Whether the new job belongs to this request
+  private def restart_interception(event, client, replay:)
+    return false if @response || event['redirectedRequestId']
+
+    payload = event.fetch('request')
+    current_url = payload['url'] + payload['urlFragment'].to_s
+    overrides = @resolved_overrides || @continue_request_overrides || {}
+    return false unless current_url == @url || [current_url, payload['url']].include?(overrides[:url])
+    return false unless [@method, overrides[:method]].include?(payload['method'])
+
+    @interception_client = client
+    @interception_id = event['requestId']
+    if replay && @resolution && @interception_handled
+      command, params = @resolution
+      client.send_message(command, requestId: @interception_id, **params)
+    end
+    true
+  end
+
+  # @rbs command: String -- Fetch command for the winning action
+  # @rbs **params: untyped -- Serialized overrides without the transient job ID
+  # @rbs return: untyped -- Protocol result
+  private def resolve_interception(command, **params)
+    @resolution = [command, params]
+    @interception_client.send_message(command, requestId: @interception_id, **params)
+  end
+
   private def continue_impl(overrides)
     @interception_handled = true
 
     begin
       raise Puppeteer::Error.new('HTTPRequest is missing interception id needed for Fetch.continueRequest') if @interception_id.nil?
 
+      @resolved_overrides = overrides
       post_data = overrides[:post_data]
       overrides = overrides.merge(
         postData: post_data ? Base64.strict_encode64(post_data.b) : nil,
@@ -397,8 +438,7 @@ class Puppeteer::HTTPRequest
       ).compact
       overrides.delete(:post_data)
 
-      @interception_client.send_message('Fetch.continueRequest',
-        requestId: @interception_id,
+      resolve_interception('Fetch.continueRequest',
         **overrides,
       )
     rescue => err
@@ -496,8 +536,7 @@ class Puppeteer::HTTPRequest
     begin
       raise Puppeteer::Error.new('HTTPRequest is missing interception id needed for Fetch.fulfillRequest') if @interception_id.nil?
 
-      @interception_client.send_message('Fetch.fulfillRequest',
-        requestId: @interception_id,
+      resolve_interception('Fetch.fulfillRequest',
         **mock_response,
       )
     rescue => err
@@ -546,8 +585,7 @@ class Puppeteer::HTTPRequest
     begin
       raise Puppeteer::Error.new('HTTPRequest is missing interception id needed for Fetch.failRequest') if @interception_id.nil?
 
-      @interception_client.send_message('Fetch.failRequest',
-        requestId: @interception_id,
+      resolve_interception('Fetch.failRequest',
         errorReason: error_reason || ERROR_REASONS.fetch('failed'),
       )
     rescue => err

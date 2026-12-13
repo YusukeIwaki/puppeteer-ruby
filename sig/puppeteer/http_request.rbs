@@ -17,6 +17,12 @@ class Puppeteer::HTTPRequest
 
     def worker=: (untyped worker) -> untyped
 
+    # @rbs event: Hash[String, untyped] -- New Fetch.requestPaused event
+    # @rbs client: Puppeteer::CDPSession -- Session that owns the new Fetch job
+    # @rbs replay: bool -- Resend an existing resolution for user interception
+    # @rbs return: bool -- Whether the new job belongs to this request
+    def restart: (Hash[String, untyped] event, Puppeteer::CDPSession client, replay: bool) -> bool
+
     def interception_id: () -> untyped
 
     # @param response [Puppeteer::HTTPResponse]
@@ -179,6 +185,19 @@ class Puppeteer::HTTPRequest
   #
   # @param error_code [String|Symbol]
   def continue: (?url: untyped, ?method: untyped, ?post_data: untyped, ?headers: untyped, ?priority: untyped) -> untyped
+
+  # Chrome can replace the Fetch job while keeping the Network request.
+  # Keep the body session and the public request identity unchanged.
+  # @rbs event: Hash[String, untyped] -- New Fetch.requestPaused event
+  # @rbs client: Puppeteer::CDPSession -- Session that owns the new Fetch job
+  # @rbs replay: bool -- Resend an existing resolution for user interception
+  # @rbs return: bool -- Whether the new job belongs to this request
+  private def restart_interception: (Hash[String, untyped] event, Puppeteer::CDPSession client, replay: bool) -> bool
+
+  # @rbs command: String -- Fetch command for the winning action
+  # @rbs **params: untyped -- Serialized overrides without the transient job ID
+  # @rbs return: untyped -- Protocol result
+  private def resolve_interception: (String command, **untyped params) -> untyped
 
   private def continue_impl: (untyped overrides) -> untyped
 

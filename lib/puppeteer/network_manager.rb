@@ -502,6 +502,16 @@ class Puppeteer::NetworkManager
 
     request_will_be_sent_event = @network_event_manager.get_request_will_be_sent(network_request_id)
 
+    unless request_will_be_sent_event
+      existing = @network_event_manager.get_request(network_request_id)
+      begin
+        return if existing&.internal&.restart(event, client, replay: @user_request_interception_enabled)
+      rescue Puppeteer::Connection::ProtocolError, Puppeteer::TargetCloseError => error
+        log_error(error)
+        return
+      end
+    end
+
     # redirect requests have the same `requestId`
     if request_will_be_sent_event &&
        (request_will_be_sent_event['request']['url'] != event['request']['url'] ||
@@ -616,6 +626,7 @@ class Puppeteer::NetworkManager
 
   private def handle_request(event, fetch_request_id, from_memory_cache: false, client:)
     network_request_id = event['requestId']
+    @network_event_manager.forget_request_will_be_sent(network_request_id)
     redirect_chain = []
     if event['redirectResponse']
       # We want to emit a response and requestfinished for the
