@@ -14,9 +14,15 @@ module Puppeteer
         @thread = thread
       end
 
-      def call(_id)
+      def call(_id = nil)
+        thread = @thread
+        return unless thread
+
         @queue.close
-        @thread.join unless ::Thread.current == @thread
+        # The worker block references its runner. Drop our reference once shutdown starts
+        # so the registered finalizer cannot keep an explicitly closed runner alive.
+        @thread = nil
+        thread.join unless ::Thread.current == thread
       end
     end
 
@@ -132,7 +138,8 @@ module Puppeteer
         @closed = true
       end
 
-      ObjectSpace.define_finalizer(self, Finalizer.new(@queue, @thread))
+      @finalizer = Finalizer.new(@queue, @thread)
+      ObjectSpace.define_finalizer(self, @finalizer)
       @ready.pop
     end
 
@@ -159,11 +166,8 @@ module Puppeteer
     end
 
     def close
-      return if closed?
-
       @closed = true
-      @queue.close
-      @thread.join unless runner_thread?
+      @finalizer.call
     end
 
     def wait_until_idle(timeout: 1.0)
